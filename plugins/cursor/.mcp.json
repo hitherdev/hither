@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "hither": {
+      "type": "http",
+      "url": "https://hither.dev/mcp"
+    }
+  }
+}

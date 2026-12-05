@@ -1,0 +1,64 @@
+/* Docs pages use Fumadocs layouts. Its colors follow the Field Notes tokens
+   in theme.css, so light, dark and palette changes apply here too. */
+
+:root {
+  --color-fd-background: var(--paper);
+  --color-fd-foreground: var(--ink);
+  --color-fd-muted: var(--paper-deep);
+  --color-fd-muted-foreground: var(--ink-soft);
+  --color-fd-popover: var(--card);
+  --color-fd-popover-foreground: var(--ink);
+  --color-fd-card: var(--card);
+  --color-fd-card-foreground: var(--ink);
+  --color-fd-border: var(--rule);
+  --color-fd-primary: var(--accent);
+  --color-fd-primary-foreground: var(--accent-ink);
+  --color-fd-secondary: var(--paper-deep);
+  --color-fd-secondary-foreground: var(--ink);
+  --color-fd-accent: var(--paper-deep);
+  --color-fd-accent-foreground: var(--ink);
+  --color-fd-ring: var(--accent);
+}
+
+/* Fumadocs tints the sidebar of `.dark`; keep it on our tokens. */
+.dark #nd-sidebar {
+  --color-fd-muted: var(--paper-deep);
+  --color-fd-secondary: var(--paper-deep);
+  --color-fd-muted-foreground: var(--ink-soft);
+}
+
+.hither-docs {
+  --font-sans:
+    "Geist Variable", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  font-family: var(--font-sans);
+  background: var(--color-fd-background);
+  color: var(--color-fd-foreground);
+  min-height: 100dvh;
+}
+
+.hither-docs h1,
+.hither-docs h2,
+.hither-docs h3 {
+  font-family: var(--font-sans);
+}
+
+.hither-docs .prose {
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.hither-docs .prose :where(code):not(:where(pre code)) {
+  font-size: 0.875em;
+}
+
+.hither-docs .prose :where(table) {
+  font-size: 14px;
+}
+
+/* Fumadocs pads highlighted lines; react-markdown emits plain code, so the
+   padding goes on the block itself. The right side leaves room for the copy
+   button. */
+.hither-docs figure.shiki pre {
+  padding-inline: 1rem var(--padding-right, 1rem);
+}

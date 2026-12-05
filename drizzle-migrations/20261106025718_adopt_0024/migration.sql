@@ -1,0 +1,1 @@
+-- Existing schema adopted through Wrangler migration 0024.

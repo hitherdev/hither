@@ -1,0 +1,103 @@
+/* Shared dark-only page tokens using the blue and marigold palette. */
+
+:root {
+  --serif:
+    "Newsreader", "Newsreader Fallback", Georgia, "Times New Roman", serif;
+  --sans:
+    "Geist Variable", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --mono:
+    "Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --paper: #141611;
+  --paper-deep: #1c1f18;
+  --card: #1a1d16;
+  --ink: #ece6d4;
+  --ink-soft: #a6a493;
+  --rule: #33372d;
+  --danger: #e8907c;
+  --ok: #8dba92;
+  --live: #62d17e;
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 16px 40px rgb(0 0 0 / 35%);
+
+  /* Blue and marigold. */
+  --accent: #8db2da;
+  --accent-ink: #0d1520;
+  --accent-soft: #1b2a3a;
+  --art: #5f86b0;
+  --art-bg: #161e28;
+  --mark-accent: #f2c14e;
+  /* Accent for the hover trail on dithered art. */
+  --spark: var(--mark-accent);
+  color-scheme: dark;
+}
+
+/* Layered so utilities such as `absolute inset-0` on a dither win. */
+@layer components {
+  /* Dither art: a black-on-white dither turned into an alpha mask. The mask
+     paints first; a canvas takes over once scripts load and adds the trail. */
+  .dither {
+    position: relative;
+  }
+  .dither::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--art);
+    -webkit-mask: var(--art-src) center / cover no-repeat;
+    mask: var(--art-src) center / cover no-repeat;
+  }
+  .dither[data-fit="contain"]::before {
+    -webkit-mask-size: contain;
+    mask-size: contain;
+  }
+  .dither[data-align="right"]::before {
+    -webkit-mask-position: right center;
+    mask-position: right center;
+  }
+  .dither > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: pan-y;
+  }
+  .dither[data-live]::before {
+    visibility: hidden;
+  }
+  .dither[data-art="hero-meadow"] {
+    --art-src: url("/art/hero-meadow.png");
+  }
+  .dither[data-art="card-ferns"] {
+    --art-src: url("/art/card-ferns.png");
+  }
+  .dither[data-art="card-dawn"] {
+    --art-src: url("/art/card-dawn.png");
+  }
+  .dither[data-art="auth-grass"] {
+    --art-src: url("/art/auth-grass.png");
+  }
+  .dither[data-art="empty-dandelion"] {
+    --art-src: url("/art/empty-dandelion.png");
+  }
+  .dither[data-art="tile-phone"] {
+    --art-src: url("/art/tile-phone.png");
+  }
+  .dither[data-art="tile-laptop"] {
+    --art-src: url("/art/tile-laptop.png");
+  }
+  .dither[data-art="tile-folder"] {
+    --art-src: url("/art/tile-folder.png");
+  }
+  .dither[data-art="tile-switch"] {
+    --art-src: url("/art/tile-switch.png");
+  }
+
+  .brush-mark {
+    display: inline-block;
+    flex: none;
+    width: var(--mark-size, 28px);
+    height: var(--mark-size, 28px);
+    background: url("./assets/brand/hither-mark-dark.webp") center / contain
+      no-repeat;
+  }
+}

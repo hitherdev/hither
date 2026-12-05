@@ -1,0 +1,57 @@
+> Index of all guides: {{origin}}/llms.txt. Agents start at {{origin}}/skill.md.
+
+# Approve and stop access
+
+For people deciding whether to let an agent use their machine, and how to stop it.
+
+## Before you approve
+
+Opening a setup link or signing in grants nothing. Access starts when you approve on the machine. Check three things first:
+
+- You just asked for this. Agents name themselves, and Hither can't verify the name.
+- The permissions fit the task. Turn off the rest.
+- How long it lasts. Temporary access ends within 24 hours; a lasting connection runs until you remove it.
+
+Until access ends, the agent works as your user on that machine, within the permissions you chose. The installer verifies each helper download against its published SHA-256 checksum.
+
+## What each permission allows
+
+| Permission | Lets the agent | Limits |
+| --- | --- | --- |
+| Files | Read, search, write and edit files | Reading and changing can each be off, limited to allowed folders, or everywhere |
+| Terminal | Run commands and keep sessions open | Sandboxed unless you choose full access |
+| Browser (beta) | Use a separate browser that Hither runs, with any sign-ins you [copied into it](browser-sessions.md) | Never touches your everyday browser |
+| Desktop (beta) | See the screen and use any app. Its own cursor shows you what it's doing, and yours stays free. | Off unless you say yes on the machine. Lasting connections only. |
+| MCP servers | Use MCP servers you set up for Claude, Codex, Cursor or Windsurf | Off unless you say yes on the machine. Lasting connections only. |
+
+Terminal can reach what the other permissions cover. With Terminal on, an agent can read and change files through commands even when Files is off, within what the sandbox allows. Choose Terminal with that in mind.
+
+The Terminal sandbox doesn't apply to Desktop or MCP servers. They act with your full user access, so turn them on only for agents you trust.
+
+## The Terminal sandbox
+
+By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). They read and change files only where Files allows, plus the temp folder, and can reach the internet. They can't modify shell startup files or reach your local network.
+
+Whatever you allow, file tools and sandboxed commands never open `.env` files, SSH keys, cloud and Git credentials, browser data, Claude/Codex credential folders or Hither's own files. Templates named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` stay readable. On Linux, sandboxed commands may still read `.env` files deep in your home folder outside the folder they run in. Secrets stored elsewhere may still be readable. When the sandbox blocks something, the agent sees what was refused and should tell you.
+
+Full access lifts those limits for one lasting connection. The machine asks you separately, and the answer defaults to No. You can change it later in the dashboard. Windows has no sandbox yet, so there it asks whether to allow Terminal at all.
+
+## Privacy
+
+Hither can't see your prompts or conversation with the agent. We keep analytics on which tool ran, not what it touched or what its arguments were, so we can improve the product. Commands, file names and file contents aren't part of them.
+
+Calls are encrypted in transit, but not end to end: Hither's service relays each call, so it can read the call and its result as they pass through. Queued work and file transfers wait on the service until they're done. We store them encrypted at rest and delete them once they're done.
+
+That leaves us little to go on when something breaks. If you report a bug or send feedback, tell us what you were trying to do.
+
+## Stop access
+
+| To stop | Do this |
+| --- | --- |
+| One connection | **Disconnect** on its setup page |
+| One agent on this machine | **Remove** in the Hither icon's menu |
+| An agent on your account | Remove it in the [dashboard]({{origin}}/dashboard) |
+| Every agent on this machine | `hither revoke` on the machine |
+| One running command | **Sessions** in the Hither icon's menu, or `hither sessions kill ID` |
+
+Stopping blocks new work at once. It can't undo work already done, and a command already running may still finish. Closing the setup page stops nothing.

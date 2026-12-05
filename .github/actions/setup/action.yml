@@ -1,0 +1,51 @@
+name: Set up hither
+description: Node, Bun, cached node_modules, and optionally the Terminal sandbox tools.
+inputs:
+  sandbox:
+    description: Install what the Terminal sandbox needs on Linux or macOS.
+    default: "false"
+  bun:
+    description: Ensure Bun is installed even when node_modules comes from cache.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version-file: package.json
+    - id: node
+      shell: bash
+      run: echo "version=$(node -p process.version)" >> "$GITHUB_OUTPUT"
+    # node_modules is cached whole, keyed on the exact Node version and the
+    # lockfile, so a hit skips bun install. Native postinstall binaries (workerd,
+    # esbuild) live inside node_modules, so the key also carries OS and arch.
+    - id: modules
+      uses: actions/cache@v6
+      with:
+        path: node_modules
+        key: node-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.version }}-${{ hashFiles('bun.lock') }}
+    # Bun installs packages and type checks; Node runs everything else. Skip
+    # installing Bun on macOS/Windows jobs that hit the node_modules cache.
+    - if: steps.modules.outputs.cache-hit != 'true' || inputs.bun == 'true'
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: package.json
+    - if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: bun install --frozen-lockfile
+    - if: inputs.sandbox == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        packages="bubblewrap socat ripgrep"
+        # The image's package lists are usually fresh enough; refresh only if not.
+        sudo apt-get install -y -qq --no-install-recommends $packages \
+          || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $packages; }
+        # Ubuntu 24.04 blocks unprivileged user namespaces unless AppArmor allows bwrap.
+        printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+        sudo apparmor_parser -r /etc/apparmor.d/bwrap
+    - if: inputs.sandbox == 'true' && runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: command -v rg || brew install ripgrep

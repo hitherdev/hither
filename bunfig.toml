@@ -1,0 +1,5 @@
+[install]
+# Only install releases that have been public for at least four days.
+minimumReleaseAge = 345600
+# Pin exact versions when adding new packages so installs stay reproducible.
+exact = true

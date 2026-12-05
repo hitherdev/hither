@@ -1,0 +1,268 @@
+name: Checks
+# Pull requests run Linux checks in parallel, plus Windows/macOS jobs only when
+# relevant paths change. A push to main deploys, skipping checks
+# when the merged tree matches a pull request head that already passed.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  # Decides whether a push to main can reuse a passing pull request run, and
+  # whether Windows or macOS hosted jobs need to run for the changed paths.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.plan.outputs.tested }}
+      macos: ${{ steps.plan.outputs.macos }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_CONFIG_DIR: ${{ runner.temp }}/gh-config
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -uo pipefail
+          tested=false
+          macos=true
+          windows=true
+
+          macos_re='^(src/helper/terminal/|src/helper/plugins/|src/helper/(default-blocks|shutdown|state|mcp|health|revocations)\.ts$|src/shared/|tests/helper/sandbox\.test\.mjs$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+          windows_re='^(src/helper/(service|os-runtime|state|bundle-info)\.ts$|src/helper/plugins/command\.ts$|src/shared/|public/install\.ps1$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+
+          match_paths() {
+            local files="$1"
+            if [ -z "$files" ] || printf '%s\n' "$files" | grep -qx '__ALL__'; then
+              macos=true
+              windows=true
+              return
+            fi
+            if printf '%s\n' "$files" | grep -Eq "$macos_re"; then macos=true; else macos=false; fi
+            if printf '%s\n' "$files" | grep -Eq "$windows_re"; then windows=true; else windows=false; fi
+          }
+
+          if [ "$EVENT" = "push" ]; then
+            head=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // ""' || true)
+            if [ -n "$head" ]; then
+              merged_tree=$(gh api "repos/$REPO/commits/$SHA" --jq .commit.tree.sha || true)
+              before=$(gh api "repos/$REPO/commits/$SHA" --jq '.parents[0].sha // ""' || true)
+              head_tree=$(gh api "repos/$REPO/commits/$head" --jq .commit.tree.sha || true)
+              contains=""
+              if [ -n "$before" ]; then
+                contains=$(gh api "repos/$REPO/compare/$before...$head" --jq .status || true)
+              fi
+              # Only the newest run counts, so a later failed run or rerun overrides an earlier pass.
+              latest=$(gh api "repos/$REPO/actions/workflows/check.yml/runs?head_sha=$head&event=pull_request&per_page=1" --jq '.workflow_runs[0].conclusion // ""' || true)
+              echo "pull request head $head: tree $head_tree vs merged $merged_tree, head vs previous main: $contains, latest run: $latest"
+              if [ -n "$merged_tree" ] && [ "$merged_tree" = "$head_tree" ] && { [ "$contains" = ahead ] || [ "$contains" = identical ]; } && [ "$latest" = success ]; then
+                tested=true
+                macos=false
+                windows=false
+              fi
+            fi
+            if [ "$tested" != "true" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              if files=$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq 'if (.files | length) >= 300 then "__ALL__" else (.files[] | .filename, (.previous_filename // empty)) end'); then
+                match_paths "$files"
+              fi
+            fi
+          elif [ "$EVENT" = "pull_request" ] && [ -n "$PR" ]; then
+            if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
+              match_paths "$files"
+            fi
+          fi
+
+          echo "plan: tested=$tested macos=$macos windows=$windows"
+          {
+            echo "tested=$tested"
+            echo "macos=$macos"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
+
+  static:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: npm run format:check
+      - run: npm run check
+      - run: npm run lint
+      - run: npm run knip
+      - run: npm run build
+      - run: npx wrangler deploy --dry-run
+      - name: Build and dry-run the release
+        run: |
+          npm run build:hither
+          npx wrangler deploy --dry-run --config dist/server/wrangler.json
+
+  unit:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          sandbox: "true"
+      - run: npm run test:helper
+      - name: npm test, with the managed Chromium check
+        run: npm test
+        env:
+          HITHER_TEST_BROWSER: /usr/bin/google-chrome
+
+  e2e:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          sandbox: "true"
+      - run: npm run build
+      - id: shell
+        name: Install chrome-headless-shell
+        run: |
+          path=$(npx --yes @puppeteer/browsers@3.3.0 install chrome-headless-shell@stable --path "$RUNNER_TEMP/browsers" --format '{{path}}')
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+      - name: Web and MCP card tests
+        run: node tests/e2e/web-test.mjs
+        env:
+          HITHER_TEST_HEADLESS_SHELL: ${{ steps.shell.outputs.path }}
+      - name: Integration suites
+        run: node tests/e2e/integration.mjs
+
+  windows-installer:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' && needs.plan.outputs.windows == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          bun: "false"
+      - name: Test real Windows background startup
+        run: node tests/platform/windows-service-test.mjs
+      - name: Test private runtime bootstrap
+        shell: powershell
+        run: ./tests/platform/installer-windows-test.ps1
+
+  macos-sandbox:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' && needs.plan.outputs.macos == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          sandbox: "true"
+          bun: "false"
+      - name: Verify macOS sandbox boundaries
+        run: npx vp test tests/helper/sandbox.test.mjs
+
+  # Branch protection requires a check named "checks". Use always() rather than
+  # !cancelled() so a cancelled run fails instead of skipping (which GitHub
+  # treats as passing for required checks).
+  checks:
+    needs: [plan, static, unit, e2e, windows-installer, macos-sandbox]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -e '
+            .plan.result == "success" and (
+              if .plan.outputs.tested == "true" then true
+              else
+                .static.result == "success" and .unit.result == "success" and .e2e.result == "success"
+                and (if .plan.outputs.windows == "true" then .["windows-installer"].result == "success" else .["windows-installer"].result == "skipped" end)
+                and (if .plan.outputs.macos == "true" then .["macos-sandbox"].result == "success" else .["macos-sandbox"].result == "skipped" end)
+              end
+            )
+          ' > /dev/null || {
+            echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+            echo "::error::A required job did not pass."
+            exit 1
+          }
+
+  deploy:
+    name: Deploy hither.dev
+    needs: checks
+    # success() would also look at the skipped jobs behind checks, so test
+    # the gate's own result.
+    if: ${{ !cancelled() && needs.checks.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check deployment credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HITHER_D1_DATABASE_ID: ${{ secrets.HITHER_D1_DATABASE_ID }}
+          HITHER_VPC_SERVICE_ID: ${{ secrets.HITHER_VPC_SERVICE_ID }}
+        run: |
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID HITHER_D1_DATABASE_ID HITHER_VPC_SERVICE_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Add the $name secret to the production environment before deploying."
+              exit 1
+            fi
+          done
+      - uses: ./.github/actions/setup
+      - run: npm run build:hither
+      - name: Inject production resource IDs
+        env:
+          HITHER_D1_DATABASE_ID: ${{ secrets.HITHER_D1_DATABASE_ID }}
+          HITHER_VPC_SERVICE_ID: ${{ secrets.HITHER_VPC_SERVICE_ID }}
+        run: |
+          jq --arg db "$HITHER_D1_DATABASE_ID" --arg vpc "$HITHER_VPC_SERVICE_ID" \
+            '.d1_databases[0].database_id = $db | .vpc_services[0].service_id = $vpc' \
+            dist/server/wrangler.json > dist/server/wrangler.json.tmp
+          mv dist/server/wrangler.json.tmp dist/server/wrangler.json
+      - name: Validate branded deployment
+        run: npx wrangler deploy --dry-run --config dist/server/wrangler.json
+      - name: Apply branded database migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply DB --remote --config dist/server/wrangler.json
+      - name: Deploy branded Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --config dist/server/wrangler.json
+      - name: Verify public health
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 5 --max-time 20 \
+            https://hither.dev/health --output /tmp/hither-health.json
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const health = JSON.parse(readFileSync("/tmp/hither-health.json", "utf8"));
+            assert.equal(health.ok, true);
+            assert.equal(health.service, "hither");
+          '

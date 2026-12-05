@@ -1,0 +1,16 @@
+{
+  "name": "hither",
+  "owner": {
+    "name": "hither"
+  },
+  "plugins": [
+    {
+      "name": "hither",
+      "source": "cursor",
+      "description": "Your AI, on your computer, anywhere."
+    }
+  ],
+  "metadata": {
+    "pluginRoot": "plugins"
+  }
+}

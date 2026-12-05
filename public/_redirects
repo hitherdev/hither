@@ -1,0 +1,4 @@
+# The published MCP Registry entry and cached favicons use this URL.
+/brand/stones-ink.png /brand/hither-mark.png 301
+# Cached social metadata can still point to the old image URL.
+/brand/og.png /brand/hither-social.png 301

@@ -1,0 +1,199 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "hither-local",
+  "main": "web/server.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    "SETUP_EMAIL_FROM": "Hither <connect@device.hither.dev>",
+    "EMAIL_FROM": "Hither <sign-in@hither.dev>",
+  },
+  "observability": {
+    "enabled": true,
+  },
+  "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/",
+      "/connect",
+      "/connect-ai",
+      "/privacy",
+      "/terms",
+      "/support",
+      "/setup",
+      "/dashboard",
+      "/install",
+      "/client.command",
+      "/client.sh",
+      "/docs",
+      "/docs/*",
+      "/skill.md",
+      "/skills/*",
+      "/references/*",
+      "/llms.txt",
+      "/llms-full.txt",
+      "/index.md",
+      "/agent.json",
+      "/api/*",
+      "/_serverFn/*",
+      "/mcp",
+      "/mcp/server-card",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/favicon.ico",
+      "/.well-known/ai-catalog.json",
+      "/.well-known/agent-skills/index.json",
+      "/.well-known/mcp/server-card.json",
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-authorization-server/api/auth",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+      "/.well-known/openai-apps-challenge",
+      "/health",
+      "/install.sh",
+      "/install.ps1",
+      "/checksums.json",
+      "/downloads/mac/*",
+      "/hither-daemon.mjs",
+    ],
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DEVICES",
+        "class_name": "DeviceConnection",
+      },
+      {
+        "name": "AGENT_EVENTS",
+        "class_name": "AgentEvents",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeviceConnection"],
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["AgentEvents"],
+    },
+  ],
+  "r2_buckets": [{ "binding": "BULK", "bucket_name": "hither-local-bulk" }],
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "ratelimits": [
+    {
+      "name": "AUTH_RATE_LIMIT",
+      "namespace_id": "37103",
+      "simple": { "limit": 20, "period": 60 },
+    },
+    {
+      "name": "OAUTH_RATE_LIMIT",
+      "namespace_id": "37104",
+      "simple": { "limit": 20, "period": 60 },
+    },
+    {
+      "name": "EVENTS_RATE_LIMIT",
+      "namespace_id": "37108",
+      "simple": { "limit": 60, "period": 60 },
+    },
+    {
+      "name": "WEBHOOK_VERIFY_RATE_LIMIT",
+      "namespace_id": "37110",
+      "simple": { "limit": 10, "period": 60 },
+    },
+  ],
+  "analytics_engine_datasets": [
+    { "binding": "ANALYTICS", "dataset": "hither_operations" },
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hither-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "env": {
+    "production": {
+      "name": "hither",
+      "workers_dev": false,
+      "routes": [
+        {
+          "pattern": "hither.dev",
+          "custom_domain": true,
+        },
+      ],
+      "send_email": [{ "name": "EMAIL" }],
+      "vars": {
+        "SETUP_EMAIL_FROM": "Hither <connect@device.hither.dev>",
+        "EMAIL_FROM": "Hither <sign-in@hither.dev>",
+        "BETTER_AUTH_URL": "https://hither.dev",
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "DEVICES",
+            "class_name": "DeviceConnection",
+          },
+          {
+            "name": "AGENT_EVENTS",
+            "class_name": "AgentEvents",
+          },
+        ],
+      },
+      "r2_buckets": [
+        // Enable after provisioning: { "binding": "RELEASES", "bucket_name": "hither-releases" },
+        {
+          "binding": "BULK",
+          "bucket_name": "hither-bulk",
+        },
+      ],
+      "triggers": {
+        "crons": ["*/15 * * * *"],
+      },
+      "ratelimits": [
+        {
+          "name": "AUTH_RATE_LIMIT",
+          "namespace_id": "37101",
+          "simple": { "limit": 20, "period": 60 },
+        },
+        {
+          "name": "OAUTH_RATE_LIMIT",
+          "namespace_id": "37102",
+          "simple": { "limit": 20, "period": 60 },
+        },
+        {
+          "name": "EVENTS_RATE_LIMIT",
+          "namespace_id": "37107",
+          "simple": { "limit": 60, "period": 60 },
+        },
+        {
+          "name": "WEBHOOK_VERIFY_RATE_LIMIT",
+          "namespace_id": "37112",
+          "simple": { "limit": 10, "period": 60 },
+        },
+      ],
+      "analytics_engine_datasets": [
+        { "binding": "ANALYTICS", "dataset": "hither_operations" },
+      ],
+      // Placeholder IDs in Git; CI deploy injects real IDs from GitHub secrets.
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "hither-apac",
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "vpc_services": [
+        {
+          "binding": "TRANSFER_PROBE",
+          "service_id": "00000000-0000-0000-0000-000000000000",
+        },
+      ],
+    },
+  },
+}

@@ -1,0 +1,26 @@
+{
+  "name": "hither",
+  "version": "0.1.0",
+  "description": "Your AI, on your computer, anywhere.",
+  "author": {
+    "name": "hither"
+  },
+  "repository": "https://github.com/hitherdev/hither",
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "homepage": "https://hither.dev",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "hither",
+    "mcp",
+    "remote-computer",
+    "files",
+    "terminal",
+    "browser"
+  ],
+  "interface": {
+    "displayName": "hither",
+    "shortDescription": "Your AI, on your computer, anywhere.",
+    "longDescription": "Connect your agent to a computer you approve locally. Work with files, commands and an approved browser through the hosted MCP server and OAuth sign-in."
+  }
+}

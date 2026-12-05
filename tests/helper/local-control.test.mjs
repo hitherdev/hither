@@ -1,0 +1,556 @@
+import assert from "node:assert/strict";
+import { fork, execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+import { test } from "vite-plus/test";
+
+import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
+
+test("local control authenticates and validates requests before dispatch", async () => {
+  const state = await mkdtemp(join(tmpdir(), "hither-local-control-"));
+  process.env.HITHER_STATE_DIR = state;
+  const { startLocalControl, contactHelper } =
+    await import("../../src/helper/local-control.ts");
+  const { localControl } = await import("../../src/helper/local-actions.ts");
+  const { readConfig } = await import("../../src/helper/state.ts");
+  await writeFile(
+    join(state, "device.json"),
+    JSON.stringify({
+      url: "https://example.invalid",
+      deviceId: "fixture",
+      name: "Fixture",
+      token: "fixture-only",
+    })
+  );
+  await assert.rejects(contactHelper("status", {}), /Hither isn't running/);
+  const close = await startLocalControl(
+    localControl(readConfig, () => "offline")
+  );
+  try {
+    await assert.rejects(
+      startLocalControl(localControl(readConfig, () => "offline")),
+      /helper_already_running/
+    );
+    const endpoint = JSON.parse(
+      await readFile(join(state, "local-control.json"), "utf-8")
+    );
+    const send = async (message) => {
+      const socket = createConnection({
+        host: "127.0.0.1",
+        port: endpoint.port,
+        allowHalfOpen: true,
+      });
+      socket.once("connect", () => socket.end(message));
+      const chunks = [];
+      for await (const chunk of socket) {
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks).toString("utf-8");
+    };
+    assert.deepEqual(await contactHelper("sessions.list", {}), {
+      pid: process.pid,
+      sessions: [],
+    });
+    assert.equal((await contactHelper("status", {})).state, "offline");
+    assert.equal(
+      await send(
+        JSON.stringify({
+          key: "00".repeat(32),
+          operation: "sessions.list",
+          input: {},
+        })
+      ),
+      ""
+    );
+    for (const message of [
+      "{",
+      " ".repeat(16 * 1024 + 1),
+      JSON.stringify({ operation: "sessions.list", input: {} }),
+    ]) {
+      assert.equal(
+        await send(message),
+        "",
+        "unauthenticated malformed input closes silently"
+      );
+    }
+    await rm(join(state, "device.json"));
+    assert.equal((await contactHelper("status", {})).state, "unpaired");
+    assert.equal((await contactHelper("status", {})).deviceId, null);
+    for (const message of [
+      JSON.stringify({
+        key: endpoint.key,
+        operation: "removed.operation",
+        input: {},
+      }),
+      JSON.stringify({
+        key: endpoint.key,
+        operation: "sessions.kill",
+        input: { sessionId: "not-a-handle" },
+      }),
+      JSON.stringify({
+        key: endpoint.key,
+        operation: "sessions.list",
+        input: { unexpected: true },
+      }),
+      JSON.stringify({
+        key: endpoint.key,
+        operation: "setup.connect",
+        input: { link: "hither://connect?code=C-123456789ABC&injected=true" },
+      }),
+      JSON.stringify({
+        key: endpoint.key,
+        operation: "sessions.list",
+        input: {},
+        extra: true,
+      }),
+    ]) {
+      assert.equal(JSON.parse(await send(message)).ok, false);
+    }
+    assert.deepEqual(await contactHelper("sessions.list", {}), {
+      pid: process.pid,
+      sessions: [],
+    });
+    if (process.platform === "linux") {
+      const originalPlatform = Object.getOwnPropertyDescriptor(
+        process,
+        "platform"
+      );
+      const cache = join(state, "tools", "agent-desktop@1.2.0");
+      const binaries = join(cache, "node_modules", "agent-desktop", "bin");
+      const log = join(state, "privacy-commands.jsonl");
+      try {
+        Object.defineProperty(process, "platform", { value: "darwin" });
+        const unavailable = await contactHelper("privacy.status", {});
+        assert.equal(unavailable.length, 2);
+        assert.ok(unavailable.every((row) => row.state === "unknown"));
+        await assert.rejects(stat(cache), { code: "ENOENT" });
+        await mkdir(binaries, { recursive: true });
+        await writeFile(join(cache, ".ready"), "");
+        // The native adapter substitute records the actual command at the OS boundary.
+        const native = `#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+console.log(JSON.stringify({data:{accessibility:{state:"granted"},screen_recording:{state:"denied"}}}));
+`;
+        for (const name of [
+          `agent-desktop-darwin-${process.arch}`,
+          `agent-desktop-win32-${process.arch}.exe`,
+        ]) {
+          const path = join(binaries, name);
+          await writeFile(path, native);
+          await chmod(path, 0o755);
+        }
+        const mac = await contactHelper("privacy.status", {});
+        assert.equal(mac[0].state, "granted");
+        assert.equal(mac[1].state, "denied");
+        assert.match(mac[1].settingsUrl, /Privacy_ScreenCapture$/);
+        Object.defineProperty(process, "platform", { value: "win32" });
+        const windows = await contactHelper("privacy.status", {});
+        assert.equal(windows[0].state, "granted");
+        assert.equal(windows[0].settingsUrl, undefined);
+        assert.equal(
+          windows[1].settingsUrl,
+          "ms-settings:privacy-graphicscaptureprogrammatic"
+        );
+        assert.deepEqual(
+          (await readFile(log, "utf-8")).trim().split("\n").map(JSON.parse),
+          [["permissions"], ["permissions"]]
+        );
+      } finally {
+        Object.defineProperty(process, "platform", originalPlatform);
+      }
+    }
+    if (process.platform !== "win32") {
+      assert.equal((await stat(state)).mode & 0o777, 0o700);
+      assert.equal(
+        (await stat(join(state, "local-control.json"))).mode & 0o777,
+        0o600
+      );
+    }
+  } finally {
+    await close();
+    await assert.rejects(contactHelper("status", {}), /Hither isn't running/);
+    await rm(state, { recursive: true, force: true });
+  }
+});
+
+test("one helper owns a state directory through concurrent starts and crash recovery", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hither-control-ownership-"));
+  const children = [];
+  const file = join(directory, "helper.mjs");
+  await bundleTest(
+    {
+      ...virtualEntry(`
+      import { startLocalControl } from "./src/helper/local-control.ts";
+      import { localControl } from "./src/helper/local-actions.ts";
+      import { readConfig, stateDir } from "./src/helper/state.ts";
+      import { DatabaseSync } from "node:sqlite";
+      import { join } from "node:path";
+      import { localCommand } from "./src/helper/local-cli.ts";
+      import { openDeepLink } from "./src/helper/deep-link.ts";
+      if (process.argv[2]) {
+        if (process.argv[2] === "deep-link") await openDeepLink(process.argv[3]);
+        else await localCommand(process.argv.slice(2));
+      } else {
+      let close;
+      let reader;
+      process.on("message", message => {
+        if (message === "read") {
+          reader = new DatabaseSync(join(stateDir, "helper.lock"));
+          reader.exec("BEGIN; SELECT * FROM sqlite_schema");
+          process.send({ reading: true });
+        }
+        if (message === "start") {
+          startLocalControl(localControl(readConfig, () => "offline")).then(result => {
+            close = result;
+            process.send({ ready: true });
+          }).catch(error => {
+            process.send({ error: error.message });
+            process.disconnect();
+          });
+        }
+        if (message === "stop" && reader) {
+          reader.close();
+          process.disconnect();
+        } else if (message === "stop") {
+          close().then(() => process.disconnect()).catch(error => { console.error(error); process.exitCode = 1; process.disconnect(); });
+        }
+      });
+      process.send({ loaded: true });
+      }
+    `),
+      platform: "node",
+    },
+    { format: "es", file, codeSplitting: false }
+  );
+  const start = async () => {
+    const child = fork(file, [], {
+      env: { ...process.env, HITHER_STATE_DIR: directory },
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    children.push(child);
+    const [loaded] = await once(child, "message");
+    assert.equal(loaded.loaded, true);
+    return child;
+  };
+  try {
+    const reader = await start();
+    const reading = once(reader, "message");
+    reader.send("read");
+    assert.deepEqual((await reading)[0], { reading: true });
+    const pair = await Promise.all([start(), start()]);
+    const verdicts = pair.map(async (child) => once(child, "message"));
+    for (const child of pair) {
+      child.send("start");
+    }
+    const results = (await Promise.all(verdicts)).map(([message]) => message);
+    assert.equal(
+      results.filter((result) => result.ready).length,
+      1,
+      `simultaneous starts must elect exactly one helper: ${JSON.stringify(results)}`
+    );
+    assert.equal(
+      results.filter((result) => result.error === "helper_already_running")
+        .length,
+      1
+    );
+    const readerExited = once(reader, "exit");
+    reader.send("stop");
+    await readerExited;
+    const winner = pair[results.findIndex((result) => result.ready)];
+    if (process.platform === "linux") {
+      const profile = crypto.randomUUID();
+      const root = join(directory, "browser-profiles", profile);
+      await mkdir(join(root, "data"), { recursive: true });
+      await writeFile(
+        join(root, "profile.json"),
+        JSON.stringify({
+          id: profile,
+          name: "Fixture",
+          source: "firefox",
+          importedAt: new Date().toISOString(),
+          executable: process.execPath,
+        })
+      );
+      const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+      const cli = spawn(
+        "script",
+        [
+          "-q",
+          "-e",
+          "-c",
+          [process.execPath, file, "browser", "remove", profile]
+            .map(quote)
+            .join(" "),
+          "/dev/null",
+        ],
+        {
+          env: {
+            ...process.env,
+            HITHER_STATE_DIR: directory,
+            DISPLAY: "",
+            WAYLAND_DISPLAY: "",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        }
+      );
+      children.push(cli);
+      const exited = once(cli, "exit");
+      let output = "";
+      let answered = false;
+      cli.stdout.on("data", (chunk) => {
+        output += chunk;
+        if (!answered && output.includes("[y/N]")) {
+          answered = true;
+          cli.stdin.write("y\n");
+        }
+      });
+      cli.stderr.on("data", (chunk) => {
+        output += chunk;
+      });
+      const [code] = await exited;
+      assert.equal(code, 0, output);
+      assert.equal(
+        answered,
+        true,
+        "headless removal asks in the invoking terminal"
+      );
+      await assert.rejects(stat(root), { code: "ENOENT" });
+    }
+    const crashed = once(winner, "exit");
+    winner.kill("SIGKILL");
+    await crashed;
+    const execute = promisify(execFile);
+    const cliEnv = { ...process.env, HITHER_STATE_DIR: directory };
+    const unpaired = JSON.parse(
+      (await execute(process.execPath, [file, "status"], { env: cliEnv }))
+        .stdout
+    );
+    assert.equal(unpaired.state, "stopped");
+    assert.equal(unpaired.deviceId, null);
+    const calls = [];
+    const api = createHttpServer((request, response) => {
+      calls.push(request.url);
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify(
+          request.url === "/api/pairings/inspect"
+            ? {
+                agentName: "Bootstrap fixture",
+                permissions: {
+                  read: "all",
+                  write: "off",
+                  terminal: "off",
+                  browser: false,
+                  desktop: false,
+                  mcp: false,
+                },
+                accessExpiresAt: null,
+                requestedAccess: "Files only",
+              }
+            : { revoked: true }
+        )
+      );
+    });
+    api.listen(0, "127.0.0.1");
+    await once(api, "listening");
+    try {
+      await writeFile(
+        join(directory, "device.json"),
+        JSON.stringify({
+          deviceId: "saved-device",
+          name: "Saved machine",
+          token: "fixture-only",
+          url: `http://127.0.0.1:${api.address().port}`,
+        })
+      );
+      const saved = JSON.parse(
+        (await execute(process.execPath, [file, "status"], { env: cliEnv }))
+          .stdout
+      );
+      assert.equal(saved.state, "stopped");
+      assert.equal(saved.deviceId, "saved-device");
+      await execute(process.execPath, [file, "revoke"], { env: cliEnv });
+      assert.deepEqual(calls, ["/api/device/revoke"]);
+      if (process.platform === "linux") {
+        await assert.rejects(
+          execute(
+            process.execPath,
+            [file, "deep-link", "hither://connect?code=C-123456789ABC"],
+            {
+              env: {
+                ...cliEnv,
+                HITHER_URL: `http://127.0.0.1:${api.address().port}`,
+                DISPLAY: "",
+                WAYLAND_DISPLAY: "",
+              },
+            }
+          ),
+          (error) => error.code === 1
+        );
+        assert.deepEqual(
+          calls.slice(1),
+          ["/api/pairings/inspect", "/api/pairings/deny"],
+          "a stopped helper reaches local setup and preserves refusal"
+        );
+      }
+      await assert.rejects(readFile(join(directory, "device.json")), {
+        code: "ENOENT",
+      });
+    } finally {
+      await new Promise((resolve) => api.close(resolve));
+    }
+    await writeFile(join(directory, "local-control.json"), "{truncated");
+    const replacement = await start();
+    const ready = once(replacement, "message");
+    replacement.send("start");
+    assert.deepEqual(
+      (await ready)[0],
+      { ready: true },
+      "a dead owner and truncated endpoint must not prevent recovery"
+    );
+    const stopped = once(replacement, "exit");
+    replacement.send("stop");
+    await stopped;
+    await assert.rejects(readFile(join(directory, "local-control.json")), {
+      code: "ENOENT",
+    });
+    let connections = 0;
+    const unrelated = createServer((socket) => {
+      connections++;
+      socket.end("not a helper");
+    });
+    unrelated.listen(0, "127.0.0.1");
+    await once(unrelated, "listening");
+    try {
+      await writeFile(
+        join(directory, "local-control.json"),
+        JSON.stringify({ port: unrelated.address().port, key: "00".repeat(32) })
+      );
+      const fresh = await start();
+      const freshReady = once(fresh, "message");
+      fresh.send("start");
+      assert.deepEqual((await freshReady)[0], { ready: true });
+      assert.equal(
+        connections,
+        0,
+        "ownership does not depend on probing a stale port"
+      );
+      const exited = once(fresh, "exit");
+      fresh.send("stop");
+      await exited;
+    } finally {
+      await new Promise((resolve) => unrelated.close(resolve));
+    }
+  } finally {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        child.kill();
+        await exited;
+      }
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "a stale tray turn-off click cannot turn access back on",
+  async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "hither-tray-stale-"));
+    const file = join(scratch, "helper.mjs");
+    const binary = join(scratch, "tray", "hither-tray");
+    await mkdir(join(scratch, "tray"));
+    // The native tray substitute clicks the checked Browser row after the
+    // dashboard has already turned that permission off.
+    await writeFile(
+      binary,
+      `#!${process.execPath}
+const { createInterface } = require("node:readline");
+const lines = createInterface({input:process.stdin});
+let clicked = false;
+function find(items) {
+  for (const row of items ?? []) {
+    if (row.checked && row.id?.startsWith("permission:browser:")) return row.id;
+    const child = find(row.items);
+    if (child) return child;
+  }
+}
+lines.on("line", line => {
+  const message = JSON.parse(line);
+  if (message.method !== "setMenu" || clicked) return;
+  const id = find(message.params.items);
+  if (id) {
+    clicked = true;
+    console.log(JSON.stringify({method:"clicked",params:{id}}));
+  }
+});
+console.log(JSON.stringify({method:"ready"}));
+`
+    );
+    await chmod(binary, 0o755);
+    await bundleTest(
+      virtualEntry(`
+    import { startTray } from "./src/helper/tray.ts";
+    const permissions = {read:false,write:false,terminal:"off",browser:false,mcp:false,desktop:false};
+    let lists = 0;
+    startTray({name:"Fixture",url:"https://example.invalid"}, {state:"connected"}, async (operation, input) => {
+      if (operation === "connections.list") return {notifyAgents:true,connections:[{grantId:"11111111-1111-4111-8111-111111111111",agentName:"Agent",expiresAt:null,permissions:{...permissions,browser:lists++ === 0}}]};
+      if (operation === "connections.permissions") {
+        process.send(input.permissions);
+        setImmediate(() => process.exit(0));
+        return input.permissions;
+      }
+      if (operation === "browser.menu") return {title:"Browser sign-ins"};
+      if (operation === "extensions.list") return {connections:[]};
+      if (operation === "sessions.list") return {sessions:[]};
+      if (operation === "privacy.status") return [];
+      return {appVersion:null,state:"connected",name:"Fixture"};
+    });
+  `),
+      {
+        file,
+        format: "esm",
+        banner:
+          'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+      }
+    );
+    const child = fork(file, [], {
+      silent: true,
+      env: {
+        ...process.env,
+        DISPLAY: ":fixture",
+        HITHER_NO_TRAY: "",
+        HITHER_STATE_DIR: join(scratch, "state"),
+      },
+    });
+    const exited = once(child, "exit");
+    try {
+      const [chosen] = await Promise.race([
+        once(child, "message"),
+        exited.then(([code]) => {
+          throw new Error(`tray_fixture_exited: ${code}`);
+        }),
+      ]);
+      assert.equal(chosen.browser, false);
+    } finally {
+      child.kill();
+      await exited;
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+);

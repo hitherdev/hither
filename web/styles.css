@@ -1,0 +1,173 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+@import "./theme.css";
+@import "./docs.css";
+@import "./landing.css";
+
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("./assets/fonts/newsreader-420.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Newsreader Fallback";
+  src: local("Times New Roman"), local("Liberation Serif");
+  size-adjust: 105.01%;
+  ascent-override: 69.99%;
+  descent-override: 25.24%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Liberation Sans");
+  size-adjust: 104.12%;
+  ascent-override: 96.53%;
+  descent-override: 28.33%;
+  line-gap-override: 0%;
+}
+
+@custom-variant dark (&:where(html[data-console-theme="dark"]:not([data-landing-theme="paper"]), html[data-console-theme="dark"]:not([data-landing-theme="paper"]) *));
+/* The dashboard and setup pages switch to one column at these widths. */
+@custom-variant narrow (@media (width <= 1000px));
+
+@theme inline {
+  --font-sans: var(--sans);
+  --font-serif: var(--serif);
+  --font-mono: var(--mono);
+  --font-weight-heading: 420;
+  --color-paper: var(--paper);
+  --color-success: var(--ok);
+  --color-marigold: var(--mark-accent);
+  --color-background: var(--card);
+  --color-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-ink);
+  --color-secondary: var(--paper-deep);
+  --color-secondary-foreground: var(--ink);
+  --color-accent: var(--paper-deep);
+  --color-accent-foreground: var(--ink);
+  --color-muted: var(--paper-deep);
+  --color-muted-foreground: var(--ink-soft);
+  --color-border: var(--rule);
+  --color-input: var(--rule);
+  --color-ring: var(--accent);
+  --color-destructive: var(--danger);
+  --color-card: var(--card);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--ink);
+  --color-sidebar: var(--card);
+  --color-sidebar-foreground: var(--ink);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: var(--accent-ink);
+  --color-sidebar-accent: var(--paper-deep);
+  --color-sidebar-accent-foreground: var(--ink);
+  --color-sidebar-border: var(--rule);
+  --color-sidebar-ring: var(--accent);
+  --shadow-card: var(--shadow);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+}
+
+@theme {
+  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-fade-out: fade-out 100ms ease-in;
+  @keyframes fade-in {
+    from {
+      opacity: 0.5;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--color-border);
+  }
+  html {
+    overscroll-behavior-y: none;
+  }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--paper);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.65;
+    letter-spacing: -0.011em;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+  }
+  button,
+  input {
+    font: inherit;
+  }
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:not(:disabled),
+  label:has(input[type="radio"]) {
+    cursor: pointer;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  h1,
+  h2,
+  p {
+    margin: 0;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(32px, 4.4vw, 44px);
+    line-height: 1.06;
+    font-weight: var(--font-weight-heading);
+    letter-spacing: -0.02em;
+    font-variant-numeric: lining-nums;
+    text-wrap: balance;
+  }
+  h2 {
+    font-family: var(--serif);
+    font-size: 20px;
+    line-height: 1.35;
+    font-weight: var(--font-weight-heading);
+    letter-spacing: -0.015em;
+    font-variant-numeric: lining-nums;
+  }
+  h3 {
+    font-variant-numeric: lining-nums;
+  }
+  :is(a, button, input, summary):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  ::selection {
+    color: var(--ink);
+    background: var(--accent-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

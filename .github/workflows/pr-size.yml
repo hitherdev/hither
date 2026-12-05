@@ -1,0 +1,142 @@
+name: PR Size & Test Delta
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    name: Label PR size and report test growth
+    # Fork PRs get a read-only token, so labeling and commenting would 403.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+
+      - name: Fetch PR head
+        run: git fetch origin "+refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/pr-size/${{ github.event.pull_request.number }}"
+
+      - name: Apply size label (excluding test lines)
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { execFileSync } = require("node:child_process");
+            const issueNumber = context.payload.pull_request.number;
+            const baseSha = context.payload.pull_request.base.sha;
+            const headRef = `refs/remotes/pr-size/${issueNumber}`;
+            const sumNumstat = (out) =>
+              out
+                .split("\n")
+                .filter(Boolean)
+                .reduce((sum, line) => {
+                  const [add, del] = line.split("\t");
+                  return sum + (Number(add) || 0) + (Number(del) || 0);
+                }, 0);
+            const diffArgs = [
+              "diff",
+              "--numstat",
+              "--ignore-all-space",
+              "--ignore-blank-lines",
+              `${baseSha}...${headRef}`,
+            ];
+            const total = sumNumstat(execFileSync("git", diffArgs, { encoding: "utf8" }));
+            const nonTest = sumNumstat(
+              execFileSync(
+                "git",
+                [...diffArgs, "--", ".", ":!tests/**", ":!*.lock", ":!src/server/card-html.ts"],
+                { encoding: "utf8" }
+              )
+            );
+            const lines = nonTest === 0 ? total : nonTest;
+            const label =
+              lines < 20 ? "size:XS" :
+              lines < 100 ? "size:S" :
+              lines < 300 ? "size:M" :
+              lines < 700 ? "size:L" : "size:XL";
+            const managed = new Set(["size:XS", "size:S", "size:M", "size:L", "size:XL"]);
+            const { data: current } = await github.rest.issues.listLabelsOnIssue({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            for (const existing of current) {
+              if (managed.has(existing.name) && existing.name !== label) {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issueNumber,
+                  name: existing.name,
+                }).catch(() => {});
+              }
+            }
+            if (!current.some((existing) => existing.name === label)) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                labels: [label],
+              });
+            }
+            core.info(`PR #${issueNumber}: ${nonTest} non-test lines, ${total} total -> ${label}`);
+
+      - name: Report test suite growth
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { execFileSync } = require("node:child_process");
+            const { MARKER, countTestDelta, render } = require(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/test-delta.cjs`
+            );
+            const issueNumber = context.payload.pull_request.number;
+            const diff = execFileSync(
+              "git",
+              ["diff", "-U0", `${context.payload.pull_request.base.sha}...refs/remotes/pr-size/${issueNumber}`],
+              { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+            );
+            const delta = countTestDelta(diff);
+            const body = render(delta);
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c.user?.type === "Bot" && c.body?.startsWith(MARKER)
+            );
+            if (body && existing) {
+              if (existing.body !== body) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              }
+            } else if (body) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                body,
+              });
+            } else if (existing) {
+              await github.rest.issues.deleteComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+              });
+            }

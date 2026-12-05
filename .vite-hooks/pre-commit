@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+set -eu
+
+vp staged
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+if printf '%s\n' "$staged_files" | grep -Eq '\.(ts|tsx|js|jsx|mjs|cjs|json|jsonc)$|^skills/'; then
+  bun run check
+  bun run lint
+fi

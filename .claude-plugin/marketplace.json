@@ -1,0 +1,32 @@
+{
+  "name": "hither",
+  "owner": {
+    "name": "hither"
+  },
+  "plugins": [
+    {
+      "name": "hither",
+      "source": "./plugins/claude-code",
+      "description": "Your AI, on your computer, anywhere.",
+      "homepage": "https://hither.dev",
+      "license": "AGPL-3.0-only",
+      "keywords": [
+        "hither",
+        "mcp",
+        "remote-computer",
+        "files",
+        "terminal",
+        "browser"
+      ],
+      "author": {
+        "name": "hither"
+      },
+      "repository": "https://github.com/hitherdev/hither"
+    }
+  ],
+  "$schema": "https://code.claude.com/schemas/marketplace.json",
+  "description": "Your AI, on your computer, anywhere.",
+  "metadata": {
+    "description": "Your AI, on your computer, anywhere."
+  }
+}

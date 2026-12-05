@@ -1,0 +1,23 @@
+{
+  "name": "hither-pi",
+  "version": "0.1.0",
+  "description": "Your AI, on your computer, anywhere. Adds the hither MCP server and skill to Pi.",
+  "keywords": [
+    "hither",
+    "mcp",
+    "pi-package",
+    "remote-computer"
+  ],
+  "homepage": "https://hither.dev",
+  "license": "AGPL-3.0-only",
+  "repository": "https://github.com/hitherdev/hither",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./extension.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

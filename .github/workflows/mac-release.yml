@@ -1,0 +1,75 @@
+name: Build a Mac release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example 0.1.0)
+        required: true
+      origin:
+        description: Worker origin embedded in the app
+        default: https://hither.dev
+        required: true
+  push:
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - name: Build and smoke AppKit launcher
+        run: |
+          mkdir -p dist
+          clang -fobjc-arc -framework Cocoa native/mac-launcher.m -o dist/mac-launcher
+          dist/mac-launcher --smoke
+      - name: Import release signing identity
+        env:
+          SIGN_P12: ${{ secrets.HITHER_MAC_SIGN_P12_BASE64 }}
+          SIGN_PASSWORD: ${{ secrets.HITHER_MAC_SIGN_PASSWORD }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/hither-signing.keychain-db"
+          printf '%s' "$SIGN_P12" | base64 --decode > "$RUNNER_TEMP/hither-signing.p12"
+          security create-keychain -p "$SIGN_PASSWORD" "$keychain"
+          security unlock-keychain -p "$SIGN_PASSWORD" "$keychain"
+          security import "$RUNNER_TEMP/hither-signing.p12" -k "$keychain" -P "$SIGN_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SIGN_PASSWORD" "$keychain" >/dev/null
+          echo "HITHER_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - name: Build, sign, smoke and archive
+        env:
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+          RELEASE_ORIGIN: ${{ inputs.origin || 'https://hither.dev' }}
+          HITHER_MAC_SIGN_IDENTITY: ${{ secrets.HITHER_MAC_SIGN_IDENTITY }}
+          RELEASE_ARCH: ${{ matrix.arch }}
+        run: node scripts/package-mac.mjs "${RELEASE_VERSION#v}" "$RELEASE_ORIGIN" "$RELEASE_ARCH"
+      - name: Verify portable runtime and Foundation replacement
+        run: node tests/platform/mac-release-test.mjs
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/hither-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/hither-signing.p12"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: mac-${{ matrix.arch }}
+          path: |
+            dist/mac/${{ matrix.arch }}/Hither-mac-${{ matrix.arch }}.zip
+            dist/mac/${{ matrix.arch }}/archive.json
+          retention-days: 30
+  # Deliberate publication is a separate owner command, never a Worker deploy.

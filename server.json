@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.hither/hither",
+  "title": "Hither",
+  "description": "Use a person's computer after they approve it there: files, Terminal, browser, local MCP.",
+  "version": "0.2.0",
+  "websiteUrl": "https://hither.dev/",
+  "icons": [
+    {
+      "src": "https://hither.dev/brand/hither-mark.png",
+      "mimeType": "image/png",
+      "sizes": ["192x192"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://hither.dev/mcp"
+    }
+  ]
+}

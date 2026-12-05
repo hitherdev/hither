@@ -1,0 +1,175 @@
+> Index of all guides: {{origin}}/llms.txt. Agents start at {{origin}}/skill.md.
+
+# Add Hither to your AI app
+
+For people adding Hither to an AI app, and coding agents that can run the setup themselves.
+
+Open [Connect your AI]({{origin}}/connect-ai) for your app's one-click install action and a copyable MCP link. Add `{{origin}}/mcp` as a remote MCP server over Streamable HTTP, and the app handles sign-in with OAuth. No token goes in the config. When the sign-in page opens, sign in to keep access, or choose **Continue without an account** for 24 hours per machine. Then ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
+
+| App | Kind | Add it with | Sign in with |
+| --- | --- | --- | --- |
+| [Claude](#claude) | Chat | Prefilled connector link | The app |
+| [ChatGPT](#chatgpt) | Chat | Plugin settings | The app |
+| [Gemini](#gemini) | Chat | Connector settings, where offered | The app |
+| [Poke](#poke) | Chat | Prefilled integration | The app |
+| [Grok Bot](#grok-bot) | Chat | Setup message or custom connector settings | The app |
+| [Muse](#muse) | Chat | Setup message | The app, if offered |
+| [Grok](#grok) | Chat | Custom connector settings | The app |
+| [Claude Code](#claude-code) | Coding agent | `claude mcp add` or plugin | `/mcp` or `claude mcp login` |
+| [Codex](#codex) | Coding agent | `codex mcp add` or plugin | Started by `add`, or `codex mcp login` |
+| [Antigravity](#antigravity) | Coding agent | `agy mcp add` | Manage MCP Servers or `/plugin` |
+| [OpenCode](#opencode) | Coding agent | `opencode mcp add` | `opencode mcp auth` |
+| [Hermes](#hermes) | Coding agent | `hermes mcp add` or `~/.hermes/config.yaml` | First connection, or `hermes mcp login` |
+| [OpenClaw](#openclaw) | Coding agent | `openclaw mcp set` | `openclaw mcp login` |
+| [Pi](#pi) | Coding agent | `pi mcp add` | `pi mcp login` |
+| [Cursor](#cursor) | Editor | One-click install or `.cursor/mcp.json` | MCP settings |
+| [VS Code and Copilot](#vscode-copilot) | Editor | One-click install or `.vscode/mcp.json` | MCP controls |
+| [Other MCP clients](#generic-mcp) | Any | Remote HTTP server | OAuth discovery |
+
+## Starter prompts
+
+In a chat app:
+
+> Use Hither to connect my machine. Give me the approval link and wait until it is online before working on it.
+
+In a coding agent, which can run most of the setup itself:
+
+> Set up Hither for this agent using {{origin}}/skill.md. Run the setup steps you can perform yourself. Ask me to sign in when needed and give me the connection approval link. Wait for my machine to be online before working on it.
+
+## Claude
+
+Open [Claude setup]({{origin}}/connect-ai?app=Claude) to launch Claude's prefilled custom connector form, or open [Claude connectors](https://claude.ai/customize/connectors), choose **Add**, **Custom**, **Web**, enter `{{origin}}/mcp` and sign in. Workspace administrators may control custom connectors. [Source](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+
+## ChatGPT
+
+In [ChatGPT Plugins](https://chatgpt.com/plugins), select the plus button, then **Add custom MCP server**. Enter `{{origin}}/mcp`, choose OAuth and sign in. Older interfaces use **Settings**, **Apps**, **Create**. [Source](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
+
+## Poke
+
+Open [Poke setup]({{origin}}/connect-ai?app=Poke), then open the prefilled integration and create it. [Source](https://poke.com/docs/mcp-servers).
+
+## Grok Bot
+
+Open [Grok Bot setup]({{origin}}/connect-ai?app=Grok%20Bot) to copy the setup message and open a draft in the installed app ([get Grok Bot](https://x.ai/bot) if it isn't installed), or paste the message into a chat. Send it and follow the sign-in link. You can also add the MCP URL in the desktop app's custom connector settings. [Source](https://docs.x.ai/grok-bot/computer-and-apps).
+
+## Muse
+
+Open [Muse setup]({{origin}}/connect-ai?app=Muse), then paste the copied message into Muse and follow the sign-in steps.
+
+## Grok
+
+Open [Grok Connectors](https://grok.com/connectors), choose **New Connector**, then **Custom**. Paste `{{origin}}/mcp` and sign in. If your account lacks that control, use Claude or ChatGPT. [Source](https://docs.x.ai/grok/connectors/custom-mcp-tunneling).
+
+## Claude Code
+
+```sh
+claude mcp add --scope user --transport http hither {{origin}}/mcp
+```
+
+Open `/mcp` (or run `claude mcp login hither` in an interactive terminal) and sign in. Or install the plugin, which adds the server and this skill: `claude plugin marketplace add hitherdev/hither`, then `claude plugin install hither@hither`. [Source](https://code.claude.com/docs/en/mcp).
+
+## Codex
+
+```sh
+codex mcp add hither --url {{origin}}/mcp
+```
+
+`codex mcp add` starts OAuth sign-in right away. Or install the plugin and sign in separately: `codex plugin marketplace add hitherdev/hither`, `codex plugin add hither@hither`, then `codex mcp login hither`. [Source](https://learn.chatgpt.com/docs/extend/mcp).
+
+## Gemini
+
+In [Gemini connectors](https://gemini.google.com/customize/connectors), choose **Connect to an MCP server**, enter `{{origin}}/mcp`, choose **Next** and sign in. Google offers custom connectors only on some plans and in some countries; if the option is missing, use Antigravity.
+
+## Antigravity
+
+```sh
+agy mcp add hither {{origin}}/mcp
+```
+
+Then sign in from Antigravity's **Manage MCP Servers** (or `/plugin`) UI. To configure it manually instead, merge `{ "mcpServers": { "hither": { "url": "{{origin}}/mcp" } } }` into `~/.gemini/config/mcp_config.json` and choose **Refresh**.
+
+## OpenCode
+
+```sh
+opencode mcp add hither --url {{origin}}/mcp --global
+opencode mcp auth hither
+```
+
+Omit `--global` to register Hither only for the current project. To configure OpenCode v2 manually in `opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "hither": { "type": "remote", "url": "{{origin}}/mcp" }
+    }
+  }
+}
+```
+
+[Source](https://dev.opencode.ai/docs/mcp-servers/).
+
+## Hermes
+
+In an interactive terminal, run:
+
+```sh
+hermes mcp add hither --url {{origin}}/mcp --auth oauth --connect-timeout 315
+```
+
+It signs in on first connection; `--connect-timeout` gives you time to finish in the browser. Then start a new session or run `/reload-mcp`. If an agent is setting Hermes up non-interactively, add the following to `~/.hermes/config.yaml` and ask the person to run `hermes mcp login hither` (on a remote host, use the redirect URL paste-back prompt). [Source](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp).
+
+```yaml
+mcp_servers:
+  hither:
+    url: "{{origin}}/mcp"
+    auth: oauth
+```
+
+## OpenClaw
+
+```sh
+openclaw mcp set hither '{"url":"{{origin}}/mcp","transport":"streamable-http","auth":"oauth"}'
+openclaw mcp login hither
+openclaw mcp probe hither
+```
+
+On a remote host where a browser can't reach localhost, `openclaw mcp login hither` supports passing the callback `--code` (and `--issuer` if present). If commands differ in your version, check `openclaw mcp --help`. [Source](https://docs.openclaw.ai/cli/mcp/transports).
+
+## Pi
+
+Pi 1.0 and later use built-in MCP:
+
+```sh
+pi mcp add hither --url {{origin}}/mcp --exposure deferred --description "Use a machine its owner approved: files, Terminal, browser, desktop and local MCP servers."
+pi mcp login hither
+```
+
+On a remote host, paste the redirected URL back into Pi when sign-in asks. `--exposure deferred` keeps the tools out of each prompt until tool search loads them. Pi's own `read`, `write`, `edit` and `bash` stay on the Pi host. [Source](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
+
+## Cursor
+
+Open [Connect your AI]({{origin}}/connect-ai?app=Cursor) for the one-click **Install in Cursor** button, or merge into `.cursor/mcp.json`, then connect from Cursor's MCP settings to sign in. [Source](https://prod.cursor.com/docs/mcp).
+
+```json
+{ "mcpServers": { "hither": { "url": "{{origin}}/mcp" } } }
+```
+
+## VS Code and Copilot {#vscode-copilot}
+
+Open [Connect your AI]({{origin}}/connect-ai?app=VS%20Code) for the one-click **Install in VS Code** button, or merge into `.vscode/mcp.json`, start the server from VS Code's MCP controls, trust it and sign in. Turn on its tools in Copilot agent mode. [Source](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+```json
+{ "servers": { "hither": { "type": "http", "url": "{{origin}}/mcp" } } }
+```
+
+## Other MCP clients {#generic-mcp}
+
+Add a Streamable HTTP server at `{{origin}}/mcp` with OAuth discovery and no `Authorization` header. The client needs protected resource discovery, S256 PKCE and resource indicators. Building an agent or platform integration? Email hello@hither.dev.
+
+These two calls show what the server offers and grant nothing:
+
+```sh
+curl -fsS {{origin}}/.well-known/oauth-protected-resource/mcp
+curl -fsS {{origin}}/.well-known/oauth-authorization-server/api/auth
+```

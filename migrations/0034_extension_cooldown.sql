@@ -1,0 +1,1 @@
+ALTER TABLE `connections` RENAME COLUMN `extension_last_requested_at` TO `extension_cooldown_started_at`;
