@@ -1,16 +1,21 @@
+import type { z } from "zod";
+
 import { consentLabel } from "../shared/consent-label";
-import type { Permissions } from "../shared/permissions";
+import { narrowPermissions } from "../shared/permissions";
+import type { FolderRules, Permissions } from "../shared/permissions";
 import { api } from "./api";
+import { recordGrant } from "./approvals";
 import { ask } from "./consent-dialog";
 import { withInteraction } from "./local-interaction";
 import { localOperations } from "./local-protocol";
+import type { permissionRow } from "./local-protocol";
 import { terminalQuestion, separatePermissionQuestion } from "./prompt";
 import type { Config } from "./state";
 
 export async function changeLocalPermissions(
   config: Config,
   grantId: string,
-  permissions: Permissions
+  change: (current: Permissions) => Permissions
 ) {
   const { connections } = localOperations["connections.list"].output.parse(
     await api("/api/device/connections", config.token, {}, config.url)
@@ -19,7 +24,7 @@ export async function changeLocalPermissions(
   if (!connection) {
     throw new Error("connection_inactive");
   }
-  const chosen = { ...permissions };
+  const chosen = { ...change(connection.permissions) };
   if (
     process.platform === "win32" &&
     connection.permissions.terminal === "off" &&
@@ -37,14 +42,14 @@ export async function changeLocalPermissions(
   if (questions.length) {
     await withInteraction(async () => {
       for (const question of questions) {
-        const context = `${consentLabel(connection.agentName)} (unverified) on ${consentLabel(config.name)}; until you revoke it.`;
+        const context = `${consentLabel(connection.agentName)} (unverified) on ${consentLabel(config.name)}; until you revoke it.${folderFacts(connection.folders)}`;
         if ((await ask(`${context}\n\n${question}`)) !== true) {
           throw new Error("local_approval_denied");
         }
       }
     });
   }
-  return localOperations["connections.permissions"].output.parse(
+  const saved = localOperations["connections.permissions"].output.parse(
     await api(
       "/api/device/connections/permissions",
       config.token,
@@ -56,6 +61,26 @@ export async function changeLocalPermissions(
       config.url
     )
   );
+  // Approved here, so it is now this machine's own grant, whoever made it.
+  await recordGrant(grantId, {
+    agentName: connection.agentName,
+    permissions: narrowPermissions(chosen, saved.permissions),
+    expiresAt: connection.expiresAt,
+    mcpServers: connection.mcpServers,
+    // The folder rules in force as listed here, which the Worker also keeps.
+    folders: connection.folders,
+  });
+  return saved;
+}
+
+/** The folder rules this approval keeps, which the account can narrow but never lift. */
+const pathList = (paths: string[]) => paths.map(consentLabel).join(", ");
+function folderFacts(folders: FolderRules): string {
+  const list = pathList;
+  return [
+    folders.allow.length ? `\nAllowed folders: ${list(folders.allow)}` : "",
+    folders.block.length ? `\nBlocked folders: ${list(folders.block)}` : "",
+  ].join("");
 }
 
 function permissionQuestions(
@@ -73,4 +98,27 @@ function permissionQuestions(
     questions.push(separatePermissionQuestion("mcp"));
   }
   return questions;
+}
+
+/** Turns one menu row on or off, keeping the rest of the grant. */
+export function withRow(
+  p: Permissions,
+  row: z.infer<typeof permissionRow>,
+  enabled: boolean
+): Permissions {
+  if (row === "files") {
+    const scope = enabled ? "all" : "off";
+    return { ...p, read: scope, write: scope };
+  }
+  if (row === "terminal") {
+    return {
+      ...p,
+      terminal: enabled
+        ? p.terminal === "off"
+          ? "sandboxed"
+          : p.terminal
+        : "off",
+    };
+  }
+  return { ...p, [row]: enabled };
 }

@@ -5,6 +5,7 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { macScript } from "../../src/helper/consent-dialog.ts";
 import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
 
 if (process.platform !== "darwin") {
@@ -44,6 +46,21 @@ try {
   execFileSync(join(moved, "Contents/MacOS/HitherLauncher"), ["--smoke"], {
     env,
   });
+  // --smoke skips the first-run prompt. Execute its actual AppleScript too:
+  // osacompile accepts assignments to read-only properties that fail at runtime.
+  const prompt = execFileSync(
+    "/usr/bin/osascript",
+    [
+      "-e",
+      macScript.replaceAll("giving up after 300", "giving up after 1"),
+      "code",
+      "Hither setup check",
+      "Allow",
+      "No",
+    ],
+    { env, encoding: "utf-8", timeout: 10_000 }
+  );
+  assert.equal(prompt.trim(), "", "unanswered setup grants nothing");
   const info = (key) =>
     execFileSync(
       "/usr/bin/plutil",
@@ -76,7 +93,7 @@ try {
   await bundleTest(
     {
       ...virtualEntry(
-        'export { replaceBundle } from "./src/helper/mac-update-apply.ts"; export { waitForFile } from "./src/helper/file-event.ts";'
+        'export { serviceBundle } from "./src/helper/mac-install.ts"; export { replaceBundle } from "./src/helper/mac-update-apply.ts"; export { waitForFile } from "./src/helper/file-event.ts";'
       ),
       platform: "node",
     },
@@ -86,7 +103,27 @@ try {
       codeSplitting: false,
     }
   );
-  const { replaceBundle, waitForFile } = await import(module);
+  const { serviceBundle, replaceBundle, waitForFile } = await import(module);
+  // An old Node runtime at this path used to interpret "service" as /service.
+  const legacy = join(state, "app/Hither.app");
+  const runtime = join(legacy, "Contents/MacOS/Hither");
+  await mkdir(join(legacy, "Contents/MacOS"), { recursive: true });
+  await writeFile(runtime, "stale Node runtime");
+  const applications = join(
+    await realpath(directory),
+    "Applications/Hither.app"
+  );
+  assert.equal(
+    await serviceBundle(applications, directory, state),
+    applications
+  );
+  assert.equal(await readFile(runtime, "utf-8"), "stale Node runtime");
+  assert.equal(await serviceBundle(moved, directory, state), legacy);
+  assert.match(
+    execFileSync(runtime, ["--version"], { env, encoding: "utf-8" }),
+    /^hither protocol /
+  );
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", legacy]);
   helper = spawn(binary, ["run"], {
     env: { ...env, HITHER_NO_TRAY: "1" },
     stdio: "ignore",
@@ -104,22 +141,25 @@ try {
     "fixture-computer",
     "moved app reads external credentials without system Node"
   );
-  const resources = join(moved, "Contents/Resources/runtime/bin");
   assert.match(
-    execFileSync(join(resources, "npm"), ["--version"], {
+    execFileSync(join(moved, "Contents/MacOS/hither-ui"), ["--version"], {
       env,
       encoding: "utf-8",
     }),
-    /^\d+\./,
-    "private npm starts with no system Node"
+    /^hither-ui protocol \d+/,
+    "bundle ships the native UI"
   );
-  assert.equal(
-    execFileSync(binary, ["service", "prepare"], {
-      env,
-      encoding: "utf-8",
-    }).trim(),
-    binary,
-    "portable app retains its own executable identity"
+  assert.match(
+    execFileSync(
+      join(
+        moved,
+        `Contents/Resources/tools/agent-desktop/bin/agent-desktop-darwin-${process.arch}`
+      ),
+      ["--version"],
+      { env, encoding: "utf-8" }
+    ),
+    /\d+\.\d+\.\d+/,
+    "bundle ships the pinned desktop tool, with no runtime install"
   );
   const current = join(directory, 'current " &.app');
   const staged = join(directory, 'next " &.app');
@@ -139,7 +179,7 @@ try {
     "real Foundation replacement can restore previous bundle"
   );
   console.log(
-    "PASS: relocated Mac SEA startup, external state, private npm, portable service identity and real Foundation replacement/restore with quoted paths"
+    "PASS: relocated Mac app startup, external state, bundled UI and tools, and real Foundation replacement/restore with quoted paths"
   );
 } finally {
   if (helper?.exitCode === null) {

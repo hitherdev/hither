@@ -1,6 +1,9 @@
 // No imports and erasable types only: scripts/package-mac.mjs loads this file
 // directly with Node's type stripping.
 
+/** The signed Mac app's identity; updates must keep it. */
+export const helperBundleIdentifier = "computer.hither.helper";
+
 type PlistValue = string | boolean | PlistValue[] | PlistDict;
 interface PlistDict {
   [key: string]: PlistValue;

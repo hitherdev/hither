@@ -2,22 +2,31 @@ import { and, eq, exists, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { ApiError } from "../../shared/api-error";
-import { narrowPermissions } from "../../shared/permissions";
+import { narrowPermissions, withinPermissions } from "../../shared/permissions";
 import type { Permissions } from "../../shared/permissions";
 import {
   agentKindLabel,
   clientLabel,
   platformLabel,
 } from "../../shared/product-events";
+import { sharingSchema } from "../../shared/sharing";
+import type { Sharing } from "../../shared/sharing";
 import { track } from "../analytics/analytics";
 import type { Milestone } from "../analytics/analytics";
 import { deviceFor } from "../auth";
 import { database } from "../db/client";
 import { toPairingWire } from "../db/contracts";
 import { isUniqueViolation } from "../db/errors";
-import { agents, connections, devices } from "../db/schema";
+import {
+  agents,
+  authUser,
+  connections,
+  deviceAccounts,
+  devices,
+} from "../db/schema";
 import { body, hash, json } from "../http";
 import { describeAccess } from "./permissions";
+import { applySharing } from "./sharing";
 import { connectionsMoved, denyRequest, moveConnection } from "./state";
 
 const codeInput = z.object({
@@ -36,9 +45,12 @@ async function pendingPairing(env: Env, code: string) {
       access_expires_at: connections.access_expires_at,
       requested_permissions: connections.requested_permissions,
       permissions: connections.permissions,
+      account_id: agents.account_id,
+      account_email: authUser.email,
     })
     .from(connections)
     .innerJoin(agents, eq(agents.id, connections.agent_id))
+    .leftJoin(authUser, eq(authUser.id, agents.account_id))
     .where(
       and(
         eq(connections.pairing_code_hash, await hash(code.toUpperCase())),
@@ -150,16 +162,75 @@ export async function inspectPairing(
     input.platform,
     {}
   );
-  return json(
-    toPairingWire({
+  const account = sharingAccount(current);
+  return json({
+    ...toPairingWire({
       agentName: current.name,
       guestConnection: current.access_expires_at !== null,
       agentId: current.agent_id,
       accessExpiresAt: current.access_expires_at,
       requestedAccess: describeAccess(permissions),
       permissions,
-    })
-  );
+    }),
+    // The verified Hither account behind this agent, which the person may
+    // also let connect other agents here. Never for a guest or an anonymous one.
+    account: account && { id: account.id, email: account.email },
+  });
+}
+
+/** The account a pairing may share with: lasting, signed-in agents only. */
+function sharingAccount(row: {
+  kind: string;
+  access_expires_at: Date | null;
+  account_id: string | null;
+  account_email: string | null;
+}) {
+  return row.kind === "account" &&
+    row.access_expires_at === null &&
+    row.account_id &&
+    row.account_email
+    ? { id: row.account_id, email: row.account_email }
+    : null;
+}
+
+/**
+ * Checks a sharing limit sent with a pairing before anything is approved:
+ * only for the agent's own verified account, never a guest, and no wider than
+ * the access approved in the same step.
+ */
+function checkPairingSharing(
+  row: Parameters<typeof sharingAccount>[0],
+  sharing: Sharing | undefined,
+  permissions: Permissions
+) {
+  if (!sharing) {
+    return;
+  }
+  const account = sharingAccount(row);
+  if (!account || sharing.account !== account.id) {
+    throw new ApiError("sharing_account_mismatch", 409);
+  }
+  if (
+    sharing.permissions &&
+    (!withinPermissions(permissions, sharing.permissions) ||
+      (!permissions.mcp && sharing.mcpServers.length > 0))
+  ) {
+    throw new ApiError("exceeds_local_approval", 403);
+  }
+}
+
+/**
+ * Makes the pairing's account the machine's account and mirrors its limit.
+ * A machine that already belongs to another account keeps it.
+ */
+async function attachSharing(env: Env, deviceId: string, sharing: Sharing) {
+  const db = database(env);
+  await db
+    .insert(deviceAccounts)
+    .values({ device_id: deviceId, account_id: sharing.account })
+    .onConflictDoNothing()
+    .run();
+  await applySharing(env, deviceId, sharing);
 }
 /** The pending row as the helper saw it: still approvable, permissions unchanged. */
 function unchangedRequest(
@@ -226,6 +297,8 @@ export async function registerDevice(
       fullTerminal: z.boolean().optional(),
       desktop: z.boolean().optional(),
       mcp: z.boolean().optional(),
+      // What the person let this agent's account give other agents here.
+      sharing: sharingSchema.optional(),
     })
     .strict()
     .parse(await body(request));
@@ -239,6 +312,7 @@ export async function registerDevice(
     input.platform,
     localAnswers(input)
   );
+  checkPairingSharing(row, input.sharing, permissions);
   const results = await database(env).batch([
     database(env)
       .insert(devices)
@@ -261,7 +335,13 @@ export async function registerDevice(
     activationMilestone(row, permissions, input.platform, true, now),
   ]);
   await connectionsMoved(env, results[1]);
-  return json({ deviceId, name: input.name }, 201);
+  if (input.sharing) {
+    await attachSharing(env, deviceId, input.sharing);
+  }
+  return json(
+    { deviceId, name: input.name, grantId: row.id, permissions },
+    201
+  );
 }
 export async function grantDevice(
   request: Request,
@@ -276,6 +356,7 @@ export async function grantDevice(
       fullTerminal: z.boolean().optional(),
       desktop: z.boolean().optional(),
       mcp: z.boolean().optional(),
+      sharing: sharingSchema.optional(),
     })
     .strict()
     .parse(await body(request));
@@ -287,6 +368,17 @@ export async function grantDevice(
     input.platform,
     localAnswers(input)
   );
+  checkPairingSharing(row, input.sharing, permissions);
+  if (input.sharing) {
+    const owner = await database(env)
+      .select({ account_id: deviceAccounts.account_id })
+      .from(deviceAccounts)
+      .where(eq(deviceAccounts.device_id, device.id))
+      .get();
+    if (owner && owner.account_id !== input.sharing.account) {
+      throw new ApiError("device_belongs_to_another_account", 403);
+    }
+  }
   let replaced: Awaited<ReturnType<typeof moveConnection>>;
   let activated: Awaited<ReturnType<typeof moveConnection>>;
   try {
@@ -331,7 +423,13 @@ export async function grantDevice(
     activationMilestone(row, permissions, input.platform, false, now),
   ]);
   await connectionsMoved(env, [...replaced, ...activated]);
-  return json({ deviceId: device.id, connected: true }, 201);
+  if (input.sharing) {
+    await attachSharing(env, device.id, input.sharing);
+  }
+  return json(
+    { deviceId: device.id, connected: true, grantId: row.id, permissions },
+    201
+  );
 }
 export async function denyPairing(
   request: Request,

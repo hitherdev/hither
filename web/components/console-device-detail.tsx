@@ -1,8 +1,11 @@
-import { Bell, ChevronDown, Folder, FolderPlus } from "lucide-react";
+import { Bell, ChevronDown, Folder, FolderPlus, Share2 } from "lucide-react";
 import { useState } from "react";
 import type { SubmitEvent } from "react";
 
-import { allPermissions } from "../../src/shared/permissions";
+import {
+  allPermissions,
+  describeFileAccess,
+} from "../../src/shared/permissions";
 import type { Permissions } from "../../src/shared/permissions";
 import type { ConsoleData, Device } from "../lib/console-client";
 import type { Actions } from "./device-console";
@@ -157,6 +160,7 @@ export function DeviceSettings({
           </CardContent>
         </article>
       </Card>
+      <SharingLimit device={device} />
       <Card className="mb-[18px] gap-0 overflow-hidden py-0">
         <Collapsible>
           <CollapsibleTrigger
@@ -195,5 +199,66 @@ export function DeviceSettings({
         </Collapsible>
       </Card>
     </>
+  );
+}
+
+/**
+ * What the person at the machine lets this account give other agents from
+ * the Connect screen. Read-only here: only the machine can change it.
+ */
+function SharingLimit({ device }: { device: Device }) {
+  const { sharing } = device;
+  const items = sharing
+    ? [
+        describeFileAccess(sharing.permissions) &&
+          `Files: ${describeFileAccess(sharing.permissions)}`,
+        sharing.permissions.terminal !== "off" &&
+          `Terminal: ${sharing.permissions.terminal}`,
+        sharing.permissions.browser && "Browser",
+        sharing.permissions.desktop && "Desktop",
+        sharing.mcpServers.length > 0 &&
+          `MCP servers: ${sharing.mcpServers.map((s) => s.name).join(", ")}`,
+      ].filter((item): item is string => Boolean(item))
+    : [];
+  return (
+    <Card asChild className="mb-[18px] gap-0 overflow-hidden py-0">
+      <article>
+        <CardHeader className="flex items-center gap-2.5 px-5 pt-4 pb-2.5">
+          <Share2
+            size={18}
+            className="text-primary shrink-0"
+            aria-hidden="true"
+          />
+          <CardTitle
+            asChild
+            className="font-serif text-[1.25rem] leading-[1.4] font-normal"
+          >
+            <h2>Connect other agents</h2>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 px-5 pb-5 text-[0.875rem]">
+          {sharing ? (
+            <>
+              <p>
+                When you connect a new agent to Hither, you can give it this
+                machine with up to:
+              </p>
+              <ul className="list-disc pl-5" aria-label="Sharing limit">
+                {items.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>Off. Each new agent needs approval on this machine.</p>
+          )}
+          <p className="text-muted-foreground text-[0.75rem]">
+            Set on the machine. To change or stop it, run{" "}
+            <code>hither sharing change</code> or{" "}
+            <code>hither sharing stop</code> there.
+          </p>
+        </CardContent>
+      </article>
+    </Card>
   );
 }

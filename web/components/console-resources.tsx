@@ -99,7 +99,7 @@ export function HelperPane({
             <code className="text-[0.75rem]">
               bash ~/Downloads/hither.command
             </code>
-            . The installer supplies a private runtime if needed.
+            . The helper needs no Node or other runtime.
           </p>
           <PlatformCommand
             command={setupCommands(origin).installCommand}

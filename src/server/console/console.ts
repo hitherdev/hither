@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 
 import { ApiError } from "../../shared/api-error";
+import { noFolderRules } from "../../shared/permissions";
 import { listCalls } from "../calls";
 import { database } from "../db/client";
 import {
@@ -32,7 +33,7 @@ import {
 } from "../db/schema";
 import type { WebhookEntry } from "../db/schema";
 import { body, json } from "../http";
-import { revokeAgent } from "./agents";
+import { reconnectAgent, revokeAgent } from "./agents";
 import type { AgentWebhookHost, ConsoleAction, ConsoleData } from "./contracts";
 import { startEnrollment, enrollmentStatus, deviceSettings } from "./devices";
 import {
@@ -67,7 +68,14 @@ export async function consoleSnapshot(
     ...devices.map((d) => ({ ...d, owned: true })),
     ...reached
       .filter((r) => !devices.some((d) => d.id === r.id))
-      .map((r) => ({ ...r, permissions: null, owned: false })),
+      .map((r) => ({
+        ...r,
+        permissions: null,
+        sharing: null,
+        sharing_mcp: null,
+        sharing_folders: null,
+        owned: false,
+      })),
   ];
   const [activity, presence] = await Promise.all([
     listCalls(
@@ -84,17 +92,37 @@ export async function consoleSnapshot(
     ),
   ]);
   return {
-    devices: listed.map((d, i) => ({
-      ...toConsoleDevice(d),
-      online: presence[i]?.online ?? false,
-      connected_at: presence[i]?.connectedAt ?? null,
-    })),
+    devices: listed.map(
+      ({ sharing, sharing_mcp, sharing_folders: _folders, ...d }, i) => ({
+        ...toConsoleDevice(d),
+        sharing: sharing
+          ? { permissions: sharing, mcpServers: sharing_mcp ?? [] }
+          : null,
+        online: presence[i]?.online ?? false,
+        connected_at: presence[i]?.connectedAt ?? null,
+      })
+    ),
     agents: agents.map(({ event_webhooks, ...agent }) => ({
       ...toConsoleAgent(agent),
       webhooks: agent.revoked_at ? [] : webhookHosts(event_webhooks ?? []),
     })),
     folders,
-    grants: [...liveGrants, ...endedGrants].map(toConsoleGrant),
+    grants: [...liveGrants, ...endedGrants].map(
+      ({ approved_folders, ...grant }) => {
+        // The same bound the Worker checks an edit against.
+        const sharing = listed.find((d) => d.id === grant.device_id);
+        const limit = grant.remote
+          ? sharing?.sharing && {
+              permissions: sharing.sharing,
+              ...(sharing.sharing_folders ?? noFolderRules),
+            }
+          : grant.approved_permissions && {
+              permissions: grant.approved_permissions,
+              ...approved_folders,
+            };
+        return { ...toConsoleGrant(grant), folder_limit: limit ?? null };
+      }
+    ),
     rules,
     activity,
     enrollments: enrollments.map(toConsoleEnrollment),
@@ -135,6 +163,9 @@ function snapshotQueries(env: Env, accountId: string) {
       last_seen_at: computerTable.last_seen_at,
       notify_agents: computerTable.notify_agents,
       permissions: deviceAccounts.permissions,
+      sharing: deviceAccounts.shareable_permissions,
+      sharing_mcp: deviceAccounts.shareable_mcp,
+      sharing_folders: deviceAccounts.shareable_folders,
     })
     .from(deviceAccounts)
     .innerJoin(computerTable, eq(computerTable.id, deviceAccounts.device_id))
@@ -206,6 +237,11 @@ function snapshotQueries(env: Env, accountId: string) {
     agent_name: agentTable.name,
     agent_id: sql<string>`${agentTable.id}`.as("agent_id"),
     permissions: connections.permissions,
+    approved_permissions: connections.approved_permissions,
+    approved_folders: connections.approved_folders,
+    remote: sql<boolean>`${connections.trust_revision} IS NOT NULL`.mapWith(
+      Boolean
+    ),
   };
   const owner = db
     .select({ device_id: deviceAccounts.device_id })
@@ -302,6 +338,7 @@ const actions = {
   "enrollment-status": enrollmentStatus,
   device: deviceSettings,
   "revoke-agent": revokeAgent,
+  "reconnect-agent": reconnectAgent,
   folder: addFolder,
   permissions: changePermissions,
   disconnect: disconnectAgent,

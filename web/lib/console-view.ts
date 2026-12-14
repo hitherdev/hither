@@ -94,10 +94,12 @@ export function elapsed(since: number, now: number): string {
 }
 
 export function grantLabel(grant: Grant, now: number): string {
-  if (grant.expires_at === null) {
-    return "Lasting access";
-  }
-  return `Temporary, ends ${relativeTime(grant.expires_at, now)}`;
+  const when =
+    grant.expires_at === null
+      ? "Lasting access"
+      : `Temporary, ends ${relativeTime(grant.expires_at, now)}`;
+  // Connected from the Connect screen, within the machine's sharing limit.
+  return grant.remote ? `${when} · shared by your account` : when;
 }
 
 export function greeting(hour: number): string {

@@ -11,7 +11,13 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 
-import type { Permissions } from "../../shared/permissions";
+import type { FolderRules, Permissions } from "../../shared/permissions";
+
+/** An MCP server the machine shares, by its helper ID and label. */
+export interface SharedServer {
+  id: string;
+  name: string;
+}
 
 export const devices = sqliteTable(
   "devices",
@@ -133,6 +139,24 @@ export const deviceAccounts = sqliteTable(
       .notNull()
       .references((): AnySQLiteColumn => authUser.id),
     permissions: text("permissions", { mode: "json" }).$type<Permissions>(),
+    /**
+     * What the person at the machine let this account give other agents,
+     * mirrored from the helper's own record; null when it may give none.
+     */
+    shareable_permissions: text("shareable_permissions", {
+      mode: "json",
+    }).$type<Permissions>(),
+    /** The MCP servers selected for sharing; the category alone shares none. */
+    shareable_mcp: text("shareable_mcp", { mode: "json" }).$type<
+      SharedServer[]
+    >(),
+    /** Folder rules the shared file access keeps, as the machine approved them. */
+    shareable_folders: text("shareable_folders", { mode: "json" })
+      .$type<FolderRules>()
+      .notNull()
+      .default(sql.raw(`'{"allow":[],"block":[]}'`)),
+    /** Raised by the helper on every local change to the sharing limit. */
+    trust_revision: integer("trust_revision").notNull().default(sql.raw("0")),
     created_at: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(CAST(unixepoch('subsec') * 1000 AS INTEGER))`),
@@ -259,10 +283,26 @@ export const connections = sqliteTable(
     permissions: text("permissions", { mode: "json" })
       .$type<Permissions>()
       .notNull(),
+    /** What the person approved at the machine; account edits only narrow it. */
+    approved_permissions: text("approved_permissions", {
+      mode: "json",
+    }).$type<Permissions>(),
+    /**
+     * The folder rules, as paths, in force when the machine approved it. An
+     * account edit may narrow them, never add an allowed path outside them or
+     * lift one of their blocks, whatever folder IDs it names.
+     */
+    approved_folders: text("approved_folders", { mode: "json" })
+      .$type<FolderRules>()
+      .notNull()
+      .default(sql.raw(`'{"allow":[],"block":[]}'`)),
     file_mode: text("file_mode", { enum: ["all", "selected"] })
       .notNull()
       .default(sql.raw("'all'")),
+    /** Null reaches every enabled server; a list reaches only those IDs. */
     mcp_servers: text("mcp_servers", { mode: "json" }).$type<string[]>(),
+    /** Set when the machine's trusted account granted this remotely, at that sharing revision. */
+    trust_revision: integer("trust_revision"),
     extension_requested_at: integer("extension_requested_at", {
       mode: "timestamp_ms",
     }),

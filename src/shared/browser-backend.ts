@@ -84,4 +84,9 @@ export const browserShortcuts: Record<string, BackendShortcut> = {
     name: "profiles/list",
     arguments: {},
   })),
+  /** Hands the agent browser to the next agent now, not after two idle minutes. */
+  release: shortcut(z.object({}).strict(), () => ({
+    name: "browser/release",
+    arguments: {},
+  })),
 };

@@ -21,8 +21,8 @@ const handlers = new Map<string, Handler>([
     async (call) => await handle(call.args, call.policy),
   ]),
   ["desktop.call", async (call) => await callDesktop(call.args, call.policy)],
-  ["browser.call", async (call) => await callBrowser(call.args)],
-  ["mcp.servers", async () => await listServers()],
+  ["browser.call", async (call) => await callBrowser(call.args, call.policy)],
+  ["mcp.servers", async (call) => await listServers(call.policy)],
   [
     "mcp.tools",
     async (call) =>

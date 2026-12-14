@@ -5,7 +5,14 @@ import { createServer } from "node:net";
 
 import { turnstileProof } from "./turnstile.mjs";
 
-export async function oauthAgent(url, cookie, name, existingClientId = null) {
+export async function oauthAgent(
+  url,
+  cookie,
+  name,
+  existingClientId = null,
+  // Picks Connect screen fields, such as machines to connect, from its HTML.
+  choose = () => ({})
+) {
   // The Worker limits OAuth requests per client IP. Each sign-in gets its own
   // address so suites running together don't share one bucket.
   const client = { "CF-Connecting-IP": `198.51.100.${randomInt(1, 255)}` };
@@ -49,12 +56,13 @@ export async function oauthAgent(url, cookie, name, existingClientId = null) {
       redirect: "manual",
     });
     assert.equal(page.status, 200, await page.clone().text());
-    const request_id = await consentRequestId(page);
+    const html = await page.text();
+    const request_id = consentRequestId(html);
     const approved = await post(
       "/oauth/authorize",
       new URLSearchParams(
         cookie
-          ? { request_id, decision: "allow" }
+          ? { request_id, decision: "allow", ...choose(html) }
           : {
               request_id,
               decision: "anonymous",
@@ -105,12 +113,12 @@ export async function oauthAgent(url, cookie, name, existingClientId = null) {
   };
 }
 
-async function consentRequestId(page) {
-  if (page.headers.get("Content-Type")?.includes("application/json")) {
-    return (await page.json()).requestId;
+function consentRequestId(html) {
+  if (html.trimStart().startsWith("{")) {
+    return JSON.parse(html).requestId;
   }
   return /name="request_id" value="([^"]+)"/
-    .exec(await page.text())[1]
+    .exec(html)[1]
     .replaceAll("&amp;", "&");
 }
 

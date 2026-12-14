@@ -116,6 +116,79 @@ const scopeRank: Record<FolderScope, number> = { off: 0, selected: 1, all: 2 };
 function narrowScope(a: FolderScope, b: FolderScope): FolderScope {
   return scopeRank[a] <= scopeRank[b] ? a : b;
 }
+/** Whether `chosen` reaches nothing beyond `max`, comparing every permission. */
+export function withinPermissions(
+  max: Permissions,
+  chosen: Permissions
+): boolean {
+  const narrowed = narrowPermissions(max, chosen);
+  return (Object.keys(chosen) as (keyof Permissions)[]).every(
+    (key) => narrowed[key] === chosen[key]
+  );
+}
+/**
+ * Folder rules as paths, the way the machine resolves them. Kept beside an
+ * approval so later edits can be compared with what the person approved.
+ */
+export const folderRulesSchema = z
+  .object({
+    allow: z.array(z.string().min(1).max(4096)).max(200),
+    block: z.array(z.string().min(1).max(4096)).max(200),
+  })
+  .strict();
+export type FolderRules = z.infer<typeof folderRulesSchema>;
+export const noFolderRules: FolderRules = { allow: [], block: [] };
+
+/**
+ * A lexical form for comparing paths: one separator, no "." segments, no
+ * trailing separator. Case is kept and ".." matches nothing, so anything
+ * ambiguous refuses rather than widens. The helper compares resolved paths.
+ */
+function normalizeFolder(path: string): string | null {
+  const parts = path.replaceAll("\\", "/").split("/");
+  if (parts.includes("..")) {
+    return null;
+  }
+  const kept = parts.filter(
+    (part, index) => part !== "." && (part !== "" || index === 0)
+  );
+  return kept.join("/") || "/";
+}
+export function insideFolder(path: string, root: string): boolean {
+  const a = normalizeFolder(path);
+  const b = normalizeFolder(root);
+  if (a === null || b === null) {
+    return false;
+  }
+  return a === b || a.startsWith(b.endsWith("/") ? b : `${b}/`);
+}
+
+/**
+ * Whether `chosen` folder rules reach nothing beyond `approved`. Where both
+ * limit a file scope to selected folders, each allowed folder must sit inside
+ * an approved one; every approved block must stay blocked by the same folder
+ * or one containing it. `inside` lets the helper compare resolved paths.
+ */
+export function withinFolders(
+  approved: { permissions: Permissions } & FolderRules,
+  chosen: { permissions: Permissions } & FolderRules,
+  inside: (path: string, root: string) => boolean = insideFolder
+): boolean {
+  const bounded = (["read", "write"] as const).some(
+    (key) =>
+      chosen.permissions[key] === "selected" &&
+      approved.permissions[key] === "selected"
+  );
+  return (
+    (!bounded ||
+      chosen.allow.every((path) =>
+        approved.allow.some((root) => inside(path, root))
+      )) &&
+    approved.block.every((path) =>
+      chosen.block.some((root) => inside(path, root))
+    )
+  );
+}
 export function narrowPermissions(
   requested: Permissions,
   chosen: Permissions

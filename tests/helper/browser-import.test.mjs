@@ -12,7 +12,7 @@ import {
   symlink,
 } from "node:fs/promises";
 import { tmpdir, hostname } from "node:os";
-import { join, dirname } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { test, vi } from "vite-plus/test";
@@ -654,7 +654,7 @@ test("browser import", async () => {
       openBrowser,
     });
     assert.equal(
-      await profiles.defaultBrowserProfile(),
+      await profiles.selectedProfile(),
       undefined,
       "CLI copies do not change the default"
     );
@@ -662,7 +662,7 @@ test("browser import", async () => {
       context,
       approve: async () => true,
       openBrowser,
-      defaultCopy: true,
+      select: true,
       replaceId: imported.id,
     });
     assert.equal(
@@ -696,7 +696,7 @@ test("browser import", async () => {
           context,
           approve: async () => true,
           openBrowser,
-          defaultCopy: true,
+          select: true,
           replaceId: imported.id,
           sourceDirectory: sourceIdentity,
         }
@@ -717,7 +717,7 @@ test("browser import", async () => {
     }
 
     assert.equal(
-      (await profiles.defaultBrowserProfile()).id,
+      (await profiles.selectedProfile()).id,
       imported.id,
       "tray copy becomes the default"
     );
@@ -727,13 +727,13 @@ test("browser import", async () => {
           context,
           approve: async () => false,
           openBrowser,
-          defaultCopy: true,
+          select: true,
           replaceId: imported.id,
         }),
       /denied/
     );
     assert.equal(
-      (await profiles.defaultBrowserProfile()).id,
+      (await profiles.selectedProfile()).id,
       imported.id,
       "cancel preserves the previous default"
     );
@@ -745,13 +745,13 @@ test("browser import", async () => {
           openBrowser: async () => {
             throw new Error("fixture import failed");
           },
-          defaultCopy: true,
+          select: true,
           replaceId: imported.id,
         }),
       /fixture import failed/
     );
     assert.equal(
-      (await profiles.defaultBrowserProfile()).id,
+      (await profiles.selectedProfile()).id,
       imported.id,
       "failed refresh preserves the working default"
     );
@@ -862,13 +862,6 @@ test("browser import", async () => {
     await profiles.removeImportedProfile(imported.id, async () => true);
     assert.deepEqual(await profiles.listImportedProfiles(), []);
 
-    const { ensureBundledTool } =
-      await import("../../src/helper/plugins/command.ts");
-    // Finish installation before the no-TTY child exercises MCP startup.
-    await ensureBundledTool(browser.chromeDevtoolsTool, [], {
-      fastFailMs: 90_000,
-    });
-
     let launches = 0;
     const fakeMcp = `require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const message=JSON.parse(line);if(message.id!==undefined)console.log(JSON.stringify({id:message.id,result:{tools:[{name:"example",description:"First sentence. More details.",inputSchema:{type:"object",required:["url"],properties:{url:{type:"string"}}}}]}}));});`;
     const noTtyScript = `
@@ -901,7 +894,18 @@ test("browser import", async () => {
     const noTty = spawn(
       process.execPath,
       ["--input-type=module", "-e", noTtyScript],
-      { detached: true, stdio: ["ignore", "pipe", "pipe"] }
+      {
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        // npm test stages the release's tools here.
+        env: {
+          ...process.env,
+          HITHER_TOOLS_DIR: resolve(
+            "dist/tools",
+            `${process.platform}-${process.arch}`
+          ),
+        },
+      }
     );
     let noTtyErrors = "";
     noTty.stdout.resume();

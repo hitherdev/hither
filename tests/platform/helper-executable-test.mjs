@@ -1,28 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import {
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const directory = await mkdtemp(join(tmpdir(), "hither-executable-"));
 try {
-  const executable = join(
-    directory,
-    process.platform === "win32" ? "hither.exe" : "hither"
+  // A copied release folder runs anywhere: no Node, npm or node_modules.
+  const release = join(directory, "release");
+  await cp(
+    resolve("dist/helper", `${process.platform}-${process.arch}`),
+    release,
+    {
+      recursive: true,
+    }
   );
-  await copyFile(
-    resolve(
-      "dist/helper",
-      process.platform === "win32" ? "hither.exe" : "hither"
-    ),
-    executable
+  const executable = join(
+    release,
+    process.platform === "win32" ? "hither.exe" : "hither"
   );
   const state = join(directory, "state");
   const tools = join(directory, "tools");
@@ -54,14 +49,12 @@ try {
     const content = await readFile(join(units, unit), "utf-8");
     assert.match(content, /Description=Hither computer helper/);
     assert.ok(
-      content.includes(
-        `ExecStart=${JSON.stringify(execFileSync(executable, ["service", "prepare"], { env, encoding: "utf-8" }).trim())} "run"\n`
-      ),
+      content.includes(`ExecStart=${JSON.stringify(executable)} "run"\n`),
       "service launches the bundled command without a script argument"
     );
   }
   console.log(
-    "PASS: copied executable starts without Node or node_modules; Linux service uses executable arguments with fake service tools"
+    "PASS: copied release starts without Node or node_modules; Linux service runs the executable with fake service tools"
   );
 } finally {
   await rm(directory, { recursive: true, force: true });

@@ -13,17 +13,29 @@
     self.activeTasks--;
     [self terminateWhenIdle];
 }
+- (void)showLaunchError {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Hither couldn’t open setup";
+    alert.informativeText = @"Reopen Hither. If setup still won’t open, run the setup command from hither.dev in Terminal.";
+    [NSApp activateIgnoringOtherApps:YES];
+    [alert runModal];
+}
 - (void)launch:(NSArray<NSString *> *)arguments {
     NSTask *task = [NSTask new];
     task.executableURL = [[NSBundle mainBundle].executableURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Hither"];
     task.arguments = arguments;
     self.activeTasks++;
     task.terminationHandler = ^(NSTask *finishedTask) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self taskFinished]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (finishedTask.terminationReason == NSTaskTerminationReasonUncaughtSignal ||
+                finishedTask.terminationStatus == 2) [self showLaunchError];
+            [self taskFinished];
+        });
     };
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
         NSLog(@"Hither launch failed: %@", error);
+        [self showLaunchError];
         [self taskFinished];
     }
 }

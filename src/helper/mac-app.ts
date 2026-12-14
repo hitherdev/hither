@@ -1,21 +1,17 @@
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { enterCode } from "./consent-dialog";
 import { enroll, pair } from "./enrollment";
+import { HelperStoppedError, contactHelper } from "./local-control";
 import { withInteraction } from "./local-interaction";
+import { serviceBundle } from "./mac-install";
+import { macBundleRoot } from "./release";
 import { serviceInstall } from "./service";
 import { configPath, readConfig, stateDir, baseUrl } from "./state";
 
-const execute = promisify(execFile);
-export function macBundleRoot(executable = process.execPath): string | null {
-  return executable.endsWith(".app/Contents/MacOS/Hither")
-    ? resolve(dirname(executable), "../..")
-    : null;
-}
 function parseSetupCode(value: string) {
   const match = /^(C|E)-([A-F0-9]{12})$/.exec(value.trim().toUpperCase());
   const code = match?.[2];
@@ -60,29 +56,42 @@ export async function openMacApp(): Promise<void> {
         "device_paired_to_different_service_use_separate_state_directory"
       );
     }
+    // A running helper owns its window. Never replace it during live work.
+    try {
+      if (!(await contactHelper("ui.open", {})).accepted) {
+        await openAfterStartup();
+      }
+      return;
+    } catch (error) {
+      if (!(error instanceof HelperStoppedError)) {
+        throw error;
+      }
+    }
   } else if (!(await macSetup())) {
     return;
   }
-  const destination = join(stateDir, "app/Hither.app");
-  if (
-    (await realpath(root)) !==
-    (await realpath(destination).catch(() => destination))
-  ) {
-    // A downloaded copy never overwrites an installed version during live work.
-    if (!existsSync(destination)) {
-      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-      const work = await mkdtemp(join(dirname(destination), ".install-"));
-      try {
-        const staged = join(work, "Hither.app");
-        await execute("/usr/bin/ditto", [root, staged]);
-        await rename(staged, destination);
-      } finally {
-        await rm(work, { recursive: true, force: true });
+
+  const bundle = await serviceBundle(root, homedir(), stateDir);
+  await serviceInstall(join(bundle, "Contents/MacOS/Hither"));
+  await openAfterStartup();
+}
+
+// launchctl returns before the helper is listening. Only retry a known
+// not-started result, never a request whose outcome is unknown.
+async function openAfterStartup() {
+  for (let ms = 40; ms <= 5120; ms *= 2) {
+    await delay(ms);
+    try {
+      if ((await contactHelper("ui.open", {})).accepted) {
+        return;
+      }
+    } catch (error) {
+      if (!(error instanceof HelperStoppedError)) {
+        throw error;
       }
     }
-    const executable = join(destination, "Contents/MacOS/Hither");
-    await execute(executable, ["service", "install"], { env: process.env });
-    return;
   }
-  await serviceInstall();
+  throw new Error(
+    "Hither could not open its window. Reopen the app to try again."
+  );
 }

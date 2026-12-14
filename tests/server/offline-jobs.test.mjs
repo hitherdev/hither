@@ -32,11 +32,13 @@ test("offline jobs", async () => {
     "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'offline',?,?)"
   ).run(device, digest("device"), helperProtocolVersion);
   db.prepare(
-    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?1,?2,?3,'active',0,0,?4,?5,?5)"
   ).run(grant, user, device, fullAccess, fullAccess);
   const setPermissions = (permissions) =>
     db
-      .prepare("UPDATE connections SET permissions=? WHERE id=?")
+      .prepare(
+        "UPDATE connections SET permissions=?1, approved_permissions=?1 WHERE id=?2"
+      )
       .run(permissions, grant);
   const api = new Hither({
     token: credential.token,
@@ -862,7 +864,7 @@ test("offline jobs", async () => {
     "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'other fixture',?,?)"
   ).run(secondDevice, digest(secondDevice), helperProtocolVersion);
   db.prepare(
-    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?1,?2,?3,'active',0,0,?4,?5,?5)"
   ).run(randomUUID(), user, secondDevice, fullAccess, fullAccess);
   // A normal offline call offers a choice and never creates a job by itself.
   online = false;

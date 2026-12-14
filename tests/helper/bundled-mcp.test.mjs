@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import { test, vi } from "vite-plus/test";
 
@@ -13,18 +11,26 @@ import {
   BundledMcp,
   sanitizeStderr,
 } from "../../src/helper/plugins/bundled-mcp.ts";
-import {
-  cachedBundledTool,
-  ensureBundledTool,
-  runtimeNode,
-  toolDirectory,
-} from "../../src/helper/plugins/command.ts";
+import { browserPackage } from "../../src/shared/browser-backend.ts";
+import { desktopPackage } from "../../src/shared/desktop-backend.ts";
 
-const execute = promisify(execFile);
+// Every helper module in this file reads state from a fresh temporary directory.
+const isolatedState = join(
+  await mkdtemp(join(tmpdir(), "bundled-mcp-state-")),
+  "state"
+);
+process.env.HITHER_STATE_DIR = isolatedState;
 
-test("bundled MCP lifecycle, sanitized stderr, and atomic tool cache", async () => {
+test("each release ships the tool versions the shortcuts translate for", async () => {
+  const { dependencies } = JSON.parse(
+    await readFile("packages/helper-tools/package.json", "utf-8")
+  );
+  assert.equal(dependencies[browserPackage.name], browserPackage.version);
+  assert.equal(dependencies[desktopPackage.name], desktopPackage.version);
+});
+
+test("bundled MCP lifecycle and sanitized stderr", async () => {
   const directory = await mkdtemp(join(tmpdir(), "bundled-mcp-"));
-  process.env.HITHER_STATE_DIR = join(directory, "state");
 
   let child;
   try {
@@ -54,7 +60,7 @@ test("bundled MCP lifecycle, sanitized stderr, and atomic tool cache", async () 
           ...options,
           env: {
             ...process.env,
-            HITHER_STATE_DIR: process.env.HITHER_STATE_DIR,
+            HITHER_STATE_DIR: isolatedState,
           },
         });
         return child;
@@ -143,135 +149,6 @@ test("bundled MCP lifecycle, sanitized stderr, and atomic tool cache", async () 
       Buffer.byteLength(sanitizeStderr("x".repeat(5000), 1024)) <= 1024,
       "Stderr tail is bounded"
     );
-
-    // 3. Offline npm-pack tarball fixture tests for ensureBundledTool / cachedBundledTool
-    const fixturePkgDir = join(directory, "fixture-pkg");
-    await mkdir(join(fixturePkgDir, "bin"), { recursive: true });
-    await writeFile(
-      join(fixturePkgDir, "package.json"),
-      JSON.stringify({
-        name: "hither-fixture-tool",
-        version: "1.0.0",
-        bin: { "hither-fixture-tool": "./bin/cli.js" },
-      })
-    );
-    await writeFile(
-      join(fixturePkgDir, "bin/cli.js"),
-      `console.log("fixture-ok:" + process.argv.slice(2).join(","));\n`
-    );
-    const { stdout: packOut } = await execute(
-      "npm",
-      ["pack", "--pack-destination", directory, fixturePkgDir],
-      { windowsHide: true }
-    );
-    const tarball = join(directory, packOut.trim().split(/\r?\n/).at(-1));
-    const toolsRoot = join(directory, "tools");
-
-    let preparedCount = 0;
-    const spec = {
-      packageName: "hither-fixture-tool",
-      version: "1.0.0",
-      spec: tarball,
-      errorPrefix: "fixture",
-      prepare: async (pkgDir) => {
-        preparedCount++;
-        assert.ok(existsSync(join(pkgDir, "bin/cli.js")));
-      },
-      resolveCommand: (pkgDir, args) => ({
-        executable: runtimeNode(),
-        args: [join(pkgDir, "bin/cli.js"), ...args],
-      }),
-    };
-
-    // Seed an older version to verify pruning after successful install
-    const oldDir = join(toolsRoot, "hither-fixture-tool@0.9.0");
-    await mkdir(oldDir, { recursive: true });
-    await writeFile(join(oldDir, ".ready"), "0.9.0\n");
-
-    assert.equal(
-      cachedBundledTool(spec, ["hi"], toolsRoot),
-      undefined,
-      "Uncached tool returns undefined synchronously"
-    );
-
-    // Concurrent first calls share one install and fast-fail if fastFailMs is tiny
-    await assert.rejects(
-      ensureBundledTool(spec, ["hello"], { root: toolsRoot, fastFailMs: 1 }),
-      /fixture_installing/,
-      "Slow first install fast-fails with *_installing while continuing"
-    );
-    const [cmd1, cmd2] = await Promise.all([
-      ensureBundledTool(spec, ["one"], { root: toolsRoot, fastFailMs: 30_000 }),
-      ensureBundledTool(spec, ["two"], { root: toolsRoot, fastFailMs: 30_000 }),
-    ]);
-    assert.equal(preparedCount, 1, "Concurrent calls share one install");
-    assert.ok(
-      existsSync(join(toolDirectory(spec, toolsRoot), ".ready")),
-      "Atomic install writes .ready marker"
-    );
-    assert.equal(
-      existsSync(oldDir),
-      false,
-      "Older tool version is pruned after successful install"
-    );
-
-    const cached = cachedBundledTool(spec, ["sync"], toolsRoot);
-    assert.ok(cached, "Installed tool resolves synchronously from cache");
-    const { stdout: runOut } = await execute(cmd1.executable, cmd1.args, {
-      windowsHide: true,
-    });
-    assert.equal(runOut.trim(), "fixture-ok:one");
-    const { stdout: runOut2 } = await execute(cmd2.executable, cmd2.args, {
-      windowsHide: true,
-    });
-    assert.equal(runOut2.trim(), "fixture-ok:two");
-
-    // Failed install clears memoized error so next call retries
-    const brokenSpec = {
-      ...spec,
-      version: "2.0.0",
-      spec: join(directory, "does-not-exist.tgz"),
-    };
-    await assert.rejects(
-      ensureBundledTool(brokenSpec, [], {
-        root: toolsRoot,
-        fastFailMs: 30_000,
-      }),
-      "Missing tarball rejects install"
-    );
-    const repairedSpec = { ...brokenSpec, spec: tarball };
-    const repaired = await ensureBundledTool(repairedSpec, ["retry"], {
-      root: toolsRoot,
-      fastFailMs: 30_000,
-    });
-    const { stdout: retryOut } = await execute(
-      repaired.executable,
-      repaired.args,
-      { windowsHide: true }
-    );
-    assert.equal(retryOut.trim(), "fixture-ok:retry");
-
-    // A failure that finishes after a fast-fail reaches the next caller once, then retries.
-    const lateSpec = {
-      ...spec,
-      version: "3.0.0",
-      spec: join(directory, "also-missing.tgz"),
-    };
-    await assert.rejects(
-      ensureBundledTool(lateSpec, [], { root: toolsRoot, fastFailMs: 1 }),
-      /fixture_installing/
-    );
-    await assert.rejects(
-      ensureBundledTool(lateSpec, [], { root: toolsRoot, fastFailMs: 30_000 }),
-      /fixture_install_failed/,
-      "The background install failure is reported to the next caller"
-    );
-    const lateRetry = await ensureBundledTool(
-      { ...lateSpec, spec: tarball },
-      ["late"],
-      { root: toolsRoot, fastFailMs: 30_000 }
-    );
-    assert.ok(lateRetry, "A call after the reported failure installs again");
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
@@ -326,5 +203,191 @@ test("Desktop revocation during the grant check prevents starting a server", asy
   } finally {
     dispatch.mockRestore();
     Object.defineProperty(process, "platform", platform);
+  }
+});
+
+/** A fixture server that answers every request and records each method it receives. */
+function recordingLaunch(frames) {
+  const source = `require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id)console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{}}))})`;
+  return {
+    command: async () => ({
+      executable: process.execPath,
+      args: ["-e", source],
+    }),
+    launch: (command, args, options) => {
+      const child = spawn(command, args, options);
+      const write = child.stdin.write.bind(child.stdin);
+      child.stdin.write = (chunk, ...rest) => {
+        frames.push(JSON.parse(chunk).method);
+        return write(chunk, ...rest);
+      };
+      return child;
+    },
+  };
+}
+
+test("Stop during startup sends no request once the server is ready", async () => {
+  const frames = [];
+  const { command, launch } = recordingLaunch(frames);
+  let resume;
+  const gate = new Promise((resolve) => {
+    resume = resolve;
+  });
+  const plugin = new BundledMcp(
+    async () => {
+      await gate;
+      return await command();
+    },
+    "fixture",
+    launch,
+    2000,
+    500
+  );
+  const call = plugin.call("act", {});
+  const stopping = plugin.stop();
+  resume();
+  await assert.rejects(call, /^Error: fixture_stopped$/);
+  await stopping;
+  assert.ok(!frames.includes("tools/call"), `frames: ${frames.join(",")}`);
+  // A later call starts a fresh server.
+  assert.deepEqual(await plugin.call("again", {}), {});
+  assert.ok(frames.includes("tools/call"));
+  await plugin.stop();
+});
+
+test("a dispatch guard runs immediately before the request is written", async () => {
+  const frames = [];
+  const { command, launch } = recordingLaunch(frames);
+  let resume;
+  const gate = new Promise((resolve) => {
+    resume = resolve;
+  });
+  const plugin = new BundledMcp(
+    async () => {
+      await gate;
+      return await command();
+    },
+    "fixture",
+    launch,
+    2000,
+    500
+  );
+  let allowed = true;
+  const call = plugin.call("act", {}, () => {
+    if (!allowed) {
+      throw new Error("guard_refused");
+    }
+  });
+  allowed = false;
+  resume();
+  await assert.rejects(call, /^Error: guard_refused$/);
+  assert.ok(!frames.includes("tools/call"), `frames: ${frames.join(",")}`);
+  await plugin.stop();
+});
+
+test("Desktop Stop and revocation during startup prevent a late dispatch", async () => {
+  const { stateDir } = await import("../../src/helper/state.ts");
+  assert.ok(
+    stateDir.startsWith(tmpdir()),
+    "state stays in a temporary directory"
+  );
+  const control = await import("../../src/helper/plugins/desktop-control.ts");
+  const { callDesktop, releaseDesktop } =
+    await import("../../src/helper/plugins/desktop.ts");
+  const { DesktopGrants } =
+    await import("../../src/helper/plugins/desktop-grants.ts");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  const grants = vi
+    .spyOn(DesktopGrants.prototype, "check")
+    .mockResolvedValue(undefined);
+  control.setIndicator(async () => true);
+  // The fake server waits for startup, then dispatches only if the guard allows.
+  let startup;
+  const sent = [];
+  let entered = 0;
+  let arrivals = [];
+  // Resolves once `count` calls are waiting on the fake server's startup.
+  const waiting = async (count) =>
+    await new Promise((resolve) => {
+      arrivals.push([count, resolve]);
+      if (entered >= count) {
+        resolve();
+      }
+    });
+  const dispatch = vi
+    .spyOn(BundledMcp.prototype, "call")
+    .mockImplementation(async (name, _args, admit) => {
+      entered++;
+      arrivals = arrivals.filter(([count, resolve]) => {
+        if (entered >= count) {
+          resolve();
+        }
+        return entered < count;
+      });
+      await startup;
+      admit?.();
+      sent.push(name);
+      return {};
+    });
+  try {
+    // Revoking one connection while another keeps the server alive.
+    let started;
+    startup = new Promise((resolve) => {
+      started = resolve;
+    });
+    const keeper = crypto.randomUUID();
+    const revoked = crypto.randomUUID();
+    const keeping = callDesktop(
+      { name: "tools/list" },
+      { authority: keeper, checkedAt: Date.now() }
+    );
+    const late = callDesktop(
+      { name: "desktop_click" },
+      { authority: revoked, checkedAt: Date.now() }
+    );
+    await waiting(2);
+    await releaseDesktop(revoked, Date.now() + 1);
+    started();
+    await keeping;
+    await assert.rejects(late, /connection_policy_changed|desktop_stopped/);
+    assert.deepEqual(sent, ["tools/list"], "the revoked call never dispatched");
+
+    // Stop works in memory even when the pause file cannot be written.
+    sent.length = 0;
+    await rm(stateDir, { recursive: true, force: true });
+    await writeFile(stateDir, "not a directory");
+    startup = new Promise((resolve) => {
+      started = resolve;
+    });
+    const agent = crypto.randomUUID();
+    const stopped = callDesktop(
+      { name: "desktop_click" },
+      { authority: agent, checkedAt: Date.now() }
+    );
+    await waiting(3);
+    assert.equal(control.desktopController()?.authority, agent);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await control.stopDesktop();
+    error.mockRestore();
+    started();
+    await assert.rejects(stopped, /desktop_stopped|desktop_paused/);
+    assert.deepEqual(sent, [], "a stopped call never dispatched");
+    assert.equal(control.desktopPaused(), true);
+    assert.equal(control.desktopController(), null);
+    await assert.rejects(
+      callDesktop(
+        { name: "desktop_click" },
+        { authority: agent, checkedAt: Date.now() }
+      ),
+      /desktop_paused/
+    );
+    control.resumeDesktop();
+    assert.equal(control.desktopPaused(), false);
+  } finally {
+    dispatch.mockRestore();
+    grants.mockRestore();
+    Object.defineProperty(process, "platform", platform);
+    await rm(stateDir, { recursive: true, force: true });
   }
 });

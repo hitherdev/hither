@@ -1,149 +1,211 @@
+// Installs, updates and rolls back real compiled helpers from a local
+// release server, signed with a key generated for this run.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
 import {
-  mkdtemp,
+  copyFile,
   mkdir,
-  writeFile,
-  symlink,
-  rm,
+  mkdtemp,
   readFile,
+  readdir,
+  readlink,
+  rm,
+  writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 
-const directory = await mkdtemp(join(tmpdir(), "hither-no-node-"));
-const bin = join(directory, "tools");
-const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-try {
-  await mkdir(bin);
-  for (const name of [
-    "bash",
-    "shasum",
-    "cut",
-    "awk",
-    "uname",
-    "mkdir",
-    "cp",
-    "mv",
-    "tar",
-    "gzip",
-    "chmod",
-    "mktemp",
-    "rm",
-    "dirname",
-    "basename",
-    "readlink",
-    "perl",
-    "env",
-  ]) {
-    await symlink(
-      execFileSync("/usr/bin/which", [name], { encoding: "utf-8" }).trim(),
-      join(bin, name)
-    );
+import { signedLatest } from "../../scripts/publish-release.mjs";
+
+const run = async (file, args, options) =>
+  (await promisify(execFile)(file, args, { encoding: "utf-8", ...options }))
+    .stdout;
+if (process.platform === "win32" || process.platform === "darwin") {
+  throw new Error("Run this test on Linux; Mac releases are signed apps");
+}
+const target = `${process.platform}-${process.arch}`;
+const archive = `hither-${target}.tar.gz`;
+const directory = await mkdtemp(join(tmpdir(), "hither-installer-"));
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const rawKey = publicKey
+  .export({ format: "der", type: "spki" })
+  .subarray(-32)
+  .toString("base64");
+const privatePem = privateKey.export({ format: "pem", type: "pkcs8" });
+
+// One folder per published version, served as /downloads/<version>/<file>.
+let latest = "";
+const server = createServer((request, response) => {
+  serve(request, response).catch(() => response.writeHead(500).end());
+});
+async function serve(request, response) {
+  const path = new URL(request.url ?? "/", "http://fixture").pathname;
+  const file =
+    path === "/downloads/latest.json"
+      ? null
+      : /^\/downloads\/(\d+\.\d+\.\d+)\/([\w.-]+)$/.exec(path);
+  if (path === "/downloads/latest.json") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(latest);
+    return;
   }
-  const realCurl = execFileSync("/usr/bin/which", ["curl"], {
-    encoding: "utf-8",
-  }).trim();
-  const daemon = resolve("dist/public/hither-daemon.mjs");
-  const sums = resolve("dist/public/checksums.json");
-  await writeFile(
-    join(bin, "curl"),
-    `#!/bin/bash\nsource_file=''\noutput=''\nnext_output=false\nfor arg in "$@"; do\n if $next_output; then output="$arg"; next_output=false; fi\n case "$arg" in -o) next_output=true ;; */hither-daemon.mjs) source_file=${shellQuote(daemon)} ;; */checksums.json) source_file=${shellQuote(sums)} ;; esac\ndone\nif [ -n "$source_file" ]; then cp "$source_file" "$output"; else exec ${shellQuote(realCurl)} "$@"; fi\n`,
-    { mode: 0o700 }
+  if (file && existsSync(join(directory, "releases", file[1], file[2]))) {
+    const bytes = await readFile(join(directory, "releases", file[1], file[2]));
+    response.writeHead(200, { "content-length": bytes.length });
+    response.end(bytes);
+    return;
+  }
+  response.writeHead(404).end();
+}
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+async function build(version) {
+  const out = join(directory, "build", version);
+  execFileSync(
+    process.execPath,
+    [
+      "scripts/build-helper.mjs",
+      "--version",
+      version,
+      "--origin",
+      origin,
+      "--archive",
+      "--out",
+      out,
+    ],
+    {
+      env: { ...process.env, HITHER_RELEASE_PUBLIC_KEY: rawKey },
+      stdio: "pipe",
+    }
   );
-  const servedInstaller = join(directory, "install.sh");
-  await writeFile(
-    servedInstaller,
-    (await readFile("public/install.sh", "utf-8")).replace(
-      "__HITHER_INSTALL_ORIGIN__",
-      "https://installer.fixture.test"
-    )
+  const folder = join(directory, "releases", version);
+  await mkdir(folder, { recursive: true });
+  await copyFile(join(out, archive), join(folder, archive));
+  return folder;
+}
+async function publish(version) {
+  latest = (
+    await signedLatest(join(directory, "releases", version), privatePem)
+  ).latest;
+}
+
+const home = join(directory, "home");
+const state = join(directory, "state");
+const env = {
+  ...process.env,
+  HOME: home,
+  HITHER_URL: origin,
+  HITHER_STATE_DIR: state,
+  HITHER_NO_TRAY: "1",
+};
+const root = () =>
+  join(
+    home,
+    ".local/share/hither",
+    createHash("sha256").update(origin).digest("hex").slice(0, 12)
   );
-  const result = execFileSync("/bin/bash", [servedInstaller], {
-    env: {
-      ...process.env,
-      PATH: bin,
-      HOME: directory,
-      HITHER_URL: "",
-      HITHER_STATE_DIR: join(directory, "state"),
-    },
-    encoding: "utf-8",
+let helper;
+try {
+  await build("1.0.0");
+  await build("1.0.1");
+  await publish("1.0.0");
+  await mkdir(home);
+  const installed = await run("/bin/bash", [resolve("public/install.sh")], {
+    env,
     timeout: 120_000,
   });
-  assert.match(result, /No system Node installation is needed/);
-  const repeated = execFileSync("/bin/bash", ["public/install.sh"], {
-    env: {
-      ...process.env,
-      PATH: bin,
-      HOME: directory,
-      HITHER_URL: "https://installer.fixture.test",
-      HITHER_STATE_DIR: join(directory, "state"),
-    },
-    encoding: "utf-8",
-    timeout: 120_000,
-  });
-  assert.doesNotMatch(
-    repeated,
-    /Installing a private runtime/,
-    "repeated setup reuses the verified private runtime"
-  );
-  const suffix = createHash("sha256")
-    .update(join(directory, "state"))
-    .digest("hex")
-    .slice(0, 12);
-  const launcher = join(directory, ".local/bin", `hither-${suffix}`);
-  assert.ok(
-    result.includes(`hither-${suffix}`),
-    "printed command names this state directory's wrapper"
-  );
-  const launcherText = await readFile(launcher, "utf-8");
-  const secondState = join(directory, "other-state");
-  const second = execFileSync("/bin/bash", [servedInstaller], {
-    env: {
-      ...process.env,
-      PATH: bin,
-      HOME: directory,
-      HITHER_URL: "",
-      HITHER_STATE_DIR: secondState,
-    },
-    encoding: "utf-8",
-    timeout: 120_000,
-  });
-  const secondSuffix = createHash("sha256")
-    .update(secondState)
-    .digest("hex")
-    .slice(0, 12);
-  assert.ok(
-    second.includes(`hither-${secondSuffix}`),
-    "second setup prints its own wrapper"
-  );
+  assert.match(installed, /Installing the Hither helper 1\.0\.0/);
   assert.equal(
-    await readFile(launcher, "utf-8"),
-    launcherText,
-    "second state directory leaves the first wrapper untouched"
+    await readlink(join(root(), "current")),
+    "releases/1.0.0",
+    "setup points current at the verified release"
   );
-  assert.match(launcherText, /HITHER_STATE_DIR=/);
-  assert.match(
-    launcherText,
-    /runtime.*hither-.*hither/,
-    "launcher uses the named runtime"
+  const launcher = (await readdir(join(home, ".local/bin"))).find((name) =>
+    name.startsWith("hither")
   );
+  const launch = join(home, ".local/bin", launcher);
   assert.match(
-    launcherText,
-    /HITHER_RUNTIME_DIR=/,
-    "launcher preserves npm discovery"
+    await run(launch, ["--version"], { env }),
+    /version 1\.0\.0$/m,
+    "the launcher runs the installed helper with no runtime on PATH"
   );
+  assert.ok(
+    existsSync(join(root(), "current/tools/chrome-devtools-mcp")) &&
+      existsSync(join(root(), "current/tools/agent-desktop/bin")),
+    "the release carries its pinned tools"
+  );
+
+  // A tampered manifest is refused, and nothing is staged.
+  await publish("1.0.1");
+  const genuine = latest;
+  const parsed = JSON.parse(genuine);
+  latest = JSON.stringify({
+    ...parsed,
+    manifest: parsed.manifest.replace(/"sha256":"[0-9a-f]/, '"sha256":"f'),
+  });
+  helper = spawn(join(root(), "current/hither"), ["run"], {
+    env: { ...env, HITHER_SERVICE_MANAGED: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  helper.stdout.on("data", (chunk) => (log += chunk));
+  helper.stderr.on("data", (chunk) => (log += chunk));
+  const cli = async (args) =>
+    await run(join(root(), "current/hither"), args, { env });
+  for (
+    let i = 0;
+    i < 100 && !existsSync(join(state, "local-control.json"));
+    i++
+  ) {
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  await assert.rejects(cli(["update"]), /release_signature_invalid/);
+  assert.ok(!existsSync(join(root(), "releases/1.0.1")), "nothing staged");
+
+  // The signed release downloads, verifies, self-checks and stages beside
+  // the running one; current moves only when the helper applies it.
+  latest = genuine;
+  assert.match(await cli(["update"]), /An update is ready/);
+  assert.ok(existsSync(join(root(), "releases/1.0.1/.verified")));
+  assert.equal(await readlink(join(root(), "current")), "releases/1.0.0");
+  helper.kill();
+  await once(helper, "exit");
+  helper = undefined;
+
+  // A release that started once and never connected is rolled back on its
+  // second start.
+  execFileSync("ln", ["-sfn", "releases/1.0.1", join(root(), "current")]);
+  await writeFile(
+    join(state, "update-pending.json"),
+    JSON.stringify({ previous: "1.0.0", next: "1.0.1", attempted: true })
+  );
+  const second = spawn(join(root(), "current/hither"), ["run"], {
+    env: { ...env, HITHER_SERVICE_MANAGED: "1" },
+    stdio: "ignore",
+  });
+  const [code] = await once(second, "exit");
+  assert.equal(code, 1, "the service restarts the helper after rollback");
+  assert.equal(await readlink(join(root(), "current")), "releases/1.0.0");
+  assert.ok(!existsSync(join(state, "update-pending.json")));
   assert.match(
-    execFileSync("/bin/bash", [launcher], {
-      env: { ...process.env, PATH: bin },
-      encoding: "utf-8",
-    }),
-    /Usage: hither/
+    await readFile(join(state, "update-result.json"), "utf-8"),
+    /rolled_back/
   );
   console.log(
-    "PASS: fresh-home installer with Node absent from PATH downloads and verifies its private runtime and launches the daemon"
+    "PASS: setup installs a verified compiled release; updates refuse a bad signature, stage a signed release beside the running one, and roll back a release that never connected"
   );
 } finally {
+  if (helper?.exitCode === null) {
+    helper.kill();
+    await once(helper, "exit");
+  }
+  server.close();
   await rm(directory, { recursive: true, force: true });
 }

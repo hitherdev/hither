@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
   Client,
@@ -17,6 +17,7 @@ import {
   connectionState,
   Hither,
 } from "../../dist/sdk/index.js";
+import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
 
 const url = process.env.HITHER_TEST_URL ?? "http://127.0.0.1:8841";
@@ -180,12 +181,7 @@ try {
     );
   }
   const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-  const command = [
-    process.execPath,
-    resolve("dist/public/hither-daemon.mjs"),
-    "pair",
-    view.code,
-  ]
+  const command = [helperExecutable, "pair", view.code]
     .map(shellQuote)
     .join(" ");
   const pairing = spawn("script", ["-q", "-e", "-c", command, "/dev/null"], {
@@ -221,13 +217,24 @@ try {
     "✗ Browser",
     "✗ MCP servers",
     "[y/N]",
-    new Date(view.accessExpiresAt).toLocaleString(),
   ]) {
     assert.ok(
-      output.includes(fact),
+      output.toLowerCase().includes(fact.toLowerCase()),
       `the real helper approval must disclose ${fact}`
     );
   }
+  // The helper's runtime may ignore LANG (Bun formats en-US) while Node
+  // follows it (en_IN puts the day first), so accept the expiry instant as
+  // either runtime would show it, never just this test's own locale.
+  const plain = (text) => text.replaceAll(/\s/gu, " ").toLowerCase();
+  const expiry = new Date(view.accessExpiresAt);
+  const shown = [undefined, "en-US", langLocale()].map((locale) =>
+    plain(expiry.toLocaleString(locale))
+  );
+  assert.ok(
+    shown.some((text) => plain(output).includes(text)),
+    `the real helper approval must disclose its expiry, one of ${shown.join(" | ")}`
+  );
   assert.ok(
     !output.includes("\u001B["),
     "NO_COLOR must suppress styling in the real helper prompt"
@@ -237,7 +244,7 @@ try {
   );
   assert.equal(config.url, url);
   assert.equal((await connectionState(pending)).status, "active");
-  daemon = spawn(process.execPath, ["dist/public/hither-daemon.mjs", "run"], {
+  daemon = spawn(helperExecutable, ["run"], {
     env: { ...process.env, HITHER_STATE_DIR: helperState },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -258,7 +265,7 @@ try {
   await once(daemon, "exit");
   daemon = null;
   assert.equal((await connectionState(pending)).status, "active");
-  daemon = spawn(process.execPath, ["dist/public/hither-daemon.mjs", "run"], {
+  daemon = spawn(helperExecutable, ["run"], {
     env: { ...process.env, HITHER_STATE_DIR: helperState },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -281,4 +288,10 @@ try {
     await once(daemon, "exit");
   }
   await rm(directory, { recursive: true, force: true });
+}
+
+/** The locale LANG or LC_ALL names, as a BCP 47 tag, if any. */
+function langLocale() {
+  const name = (process.env.LC_ALL || process.env.LANG || "").split(".")[0];
+  return /^[a-z]{2,3}_[A-Z]{2}$/.test(name) ? name.replace("_", "-") : "en-US";
 }

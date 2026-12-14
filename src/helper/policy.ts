@@ -64,6 +64,12 @@ function inside(path: string, root: string) {
   );
 }
 
+/** A folder rule's path as this machine resolves it, links included. */
+export async function resolvedFolder(path: string): Promise<string> {
+  return await canonical(localPath(path));
+}
+export { inside as insidePath };
+
 let privateRoots: Promise<string[]> | null = null;
 /** Private paths as written and as they really resolve (e.g. /private/var). */
 async function defaultBlockRoots(): Promise<string[]> {

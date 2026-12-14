@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { test } from "vite-plus/test";
+import { test, vi } from "vite-plus/test";
 
 import { checkFilePath, checkOperation } from "../../src/helper/policy.ts";
 
@@ -218,5 +218,248 @@ test("policy", async () => {
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// The helper's own record of what was approved at the machine. The Worker
+// always sends a policy within it, so only forged policies reach these checks.
+test("helper refuses authority the machine never approved", async () => {
+  const state = await mkdtemp(join(tmpdir(), "hither-approvals-"));
+  const work = await mkdtemp(join(tmpdir(), "hither-approvals-work-"));
+  vi.stubEnv("HITHER_STATE_DIR", state);
+  vi.resetModules();
+  try {
+    const { deliver } = await import("../../src/helper/delivery.ts");
+    const { recordGrant, recordSharing } =
+      await import("../../src/helper/approvals.ts");
+    const target = join(work, "target.txt");
+    await writeFile(target, "x");
+    const none = {
+      read: "off",
+      write: "off",
+      terminal: "off",
+      browser: false,
+      mcp: false,
+      desktop: false,
+    };
+    const stat = async (policy) =>
+      await deliver(
+        {
+          id: crypto.randomUUID(),
+          operation: "files.stat",
+          args: { path: target },
+          policy: { allow: [], block: [], ...policy },
+        },
+        {}
+      );
+    const read = { ...none, read: "all" };
+    assert.equal(
+      (await stat({ authority: "missing", permissions: read })).error,
+      "local_approval_required",
+      "no record, no access"
+    );
+    assert.equal(
+      (await deliver({ id: "bare", operation: "files.stat", args: {} }, {}))
+        .error,
+      "permission_required",
+      "a call without a policy is refused"
+    );
+
+    await recordGrant("direct", {
+      agentName: "Direct",
+      permissions: read,
+      expiresAt: null,
+      mcpServers: null,
+      folders: { allow: [], block: [] },
+    });
+    assert.equal(
+      (await stat({ authority: "direct", permissions: read })).ok,
+      true
+    );
+    for (const wider of [
+      { ...read, write: "all" },
+      { ...read, terminal: "sandboxed" },
+      { ...read, desktop: true },
+      { ...read, mcp: true },
+    ]) {
+      assert.equal(
+        (await stat({ authority: "direct", permissions: wider })).error,
+        "exceeds_local_approval",
+        JSON.stringify(wider)
+      );
+    }
+
+    await recordGrant("temporary", {
+      agentName: "Guest",
+      permissions: read,
+      expiresAt: Date.now() + 3_600_000,
+      mcpServers: null,
+      folders: { allow: [], block: [] },
+    });
+    assert.equal(
+      (await stat({ authority: "temporary", permissions: read })).error,
+      "local_approval_expired",
+      "temporary access is never presented as lasting"
+    );
+    assert.equal(
+      (
+        await stat({
+          authority: "temporary",
+          permissions: read,
+          temporary: true,
+        })
+      ).ok,
+      true
+    );
+    await recordGrant("ended", {
+      agentName: "Guest",
+      permissions: read,
+      expiresAt: Date.now() - 3_600_000,
+      mcpServers: null,
+      folders: { allow: [], block: [] },
+    });
+    assert.equal(
+      (await stat({ authority: "ended", permissions: read, temporary: true }))
+        .error,
+      "local_approval_expired"
+    );
+
+    const shared = await recordSharing(
+      "account-a",
+      { ...read, mcp: true },
+      [{ id: "notes-1", name: "Notes" }],
+      { allow: [], block: [] }
+    );
+    const remote = async (trust, { permissions = read, mcpServers } = {}) =>
+      await stat({ authority: "remote", permissions, trust, mcpServers });
+    const current = { account: "account-a", revision: shared.revision };
+    assert.equal((await remote(current)).ok, true);
+    assert.equal(
+      (await remote({ ...current, revision: shared.revision - 1 })).error,
+      "local_approval_required",
+      "an obsolete revision stops"
+    );
+    assert.equal(
+      (await remote({ ...current, account: "account-b" })).error,
+      "local_approval_required",
+      "another account is never trusted"
+    );
+    assert.equal(
+      (await remote(current, { permissions: { ...read, write: "all" } })).error,
+      "exceeds_local_approval"
+    );
+    assert.equal(
+      (
+        await remote(current, {
+          permissions: { ...read, mcp: true },
+          mcpServers: ["notes-1"],
+        })
+      ).ok,
+      true
+    );
+    for (const servers of [["payroll-2"], undefined]) {
+      assert.equal(
+        (
+          await remote(current, {
+            permissions: { ...read, mcp: true },
+            mcpServers: servers,
+          })
+        ).error,
+        "exceeds_local_approval",
+        "only servers marked shareable, and only by name"
+      );
+    }
+    // Folder rules approved here bind by resolved path: an account may allow
+    // less or block more, never another or a wider folder, a link out of an
+    // approved one, or lift a block.
+    const projects = join(work, "projects");
+    const inner = join(projects, "app");
+    const secret = join(projects, "secret");
+    const other = join(work, "other");
+    for (const folder of [inner, secret, other]) {
+      await mkdir(folder, { recursive: true });
+    }
+    await symlink(other, join(projects, "escape"));
+    const selected = { ...none, read: "selected" };
+    await recordGrant("folders", {
+      agentName: "Folders",
+      permissions: selected,
+      expiresAt: null,
+      mcpServers: null,
+      folders: { allow: [projects], block: [secret] },
+    });
+    const file = join(inner, "file.txt");
+    await writeFile(file, "x");
+    const foldered = async (allow, block, permissions = selected) =>
+      await deliver(
+        {
+          id: crypto.randomUUID(),
+          operation: "files.stat",
+          args: { path: file },
+          policy: { authority: "folders", permissions, allow, block },
+        },
+        {}
+      );
+    assert.equal((await foldered([projects], [secret])).ok, true);
+    assert.equal(
+      (await foldered([inner], [secret])).ok,
+      true,
+      "a narrower allowed folder"
+    );
+    assert.equal(
+      (await foldered([projects], [projects])).error,
+      "folder_access_denied",
+      "a wider block passes approval"
+    );
+    for (const [allow, block, why] of [
+      [[work], [secret], "a wider allowed folder"],
+      [[other], [secret], "another folder"],
+      [[join(projects, "escape")], [secret], "a link out of an approved one"],
+      [
+        [`${projects}/../other`],
+        [secret],
+        "another spelling of another folder",
+      ],
+      [[projects], [], "a removed block"],
+      [[projects], [inner], "a block moved elsewhere"],
+    ]) {
+      assert.equal(
+        (await foldered(allow, block)).error,
+        "exceeds_local_approval",
+        why
+      );
+    }
+    // Approved for every folder: any selection narrows, blocks still hold.
+    await recordGrant("folders", {
+      agentName: "Folders",
+      permissions: read,
+      expiresAt: null,
+      mcpServers: null,
+      folders: { allow: [], block: [secret] },
+    });
+    assert.equal(
+      (await foldered([other], [secret])).error,
+      "folder_access_denied"
+    );
+    assert.equal(
+      (await foldered([], [], read)).error,
+      "exceeds_local_approval",
+      "dropping an approved block under all folders"
+    );
+
+    const stopped = await recordSharing("account-a", null, [], {
+      allow: [],
+      block: [],
+    });
+    assert.equal(
+      (await remote({ account: "account-a", revision: stopped.revision }))
+        .error,
+      "local_approval_required",
+      "stopping remote approvals ends every remote grant here"
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(state, { recursive: true, force: true });
+    await rm(work, { recursive: true, force: true });
   }
 });

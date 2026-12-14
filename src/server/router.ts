@@ -35,6 +35,7 @@ import {
   connectDevice,
   deviceConnections,
   deviceSettingsRoute,
+  deviceSharing,
   changeDevicePermissions,
   sessionPolicies,
   revokeDeviceConnection,
@@ -45,9 +46,9 @@ import { installerResponse } from "./installers";
 import { queueRoute, jobRoute } from "./jobs/queue";
 import { resolveOperationRoute } from "./jobs/resolution";
 import { waitJobRoute } from "./jobs/wait";
-import { macReleaseRoute } from "./mac-releases";
 import { mcpRoute } from "./mcp";
 import { oauthDiscovery, oauthRoute } from "./oauth/oauth";
+import { releaseRoute } from "./releases";
 import { tunnelProbe } from "./tunnel-probe";
 
 export type RoutingContext = Context<{ Bindings: Env }>;
@@ -98,7 +99,7 @@ export function createRouter(pages?: PageRoutes) {
     return await pages?.complete(c.req.raw);
   });
   app.use("*", async (c, next) => {
-    const release = await macReleaseRoute(c.req.raw, c.env);
+    const release = await releaseRoute(c.req.raw, c.env);
     if (release) {
       return release;
     }
@@ -197,6 +198,7 @@ export function createRouter(pages?: PageRoutes) {
   app.post("/api/device/revoke", backend(revokeDevice));
   app.post("/api/device/connections", backend(deviceConnections));
   app.post("/api/device/settings", backend(deviceSettingsRoute));
+  app.post("/api/device/sharing", backend(deviceSharing));
   app.post(
     "/api/device/connections/permissions",
     backend(changeDevicePermissions)
@@ -235,8 +237,6 @@ export function createRouter(pages?: PageRoutes) {
       "/mcp",
       "/install.sh",
       "/install.ps1",
-      "/checksums.json",
-      "/hither-daemon.mjs",
     ],
     async (c) => await publicAsset(c)
   );

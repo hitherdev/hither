@@ -23,7 +23,9 @@ import {
 import { WebSocketServer, WebSocket } from "ws";
 
 import { Hither } from "../../dist/sdk/index.js";
+import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent } from "../support/live-agent.mjs";
+import { recordLocalApprovals } from "../support/local-approvals.mjs";
 import { textPdf } from "../support/pdf.mjs";
 
 const url = process.env.HITHER_TEST_URL;
@@ -193,6 +195,7 @@ try {
     name: "session-test",
     deviceToken: token,
   });
+  await recordLocalApprovals(url, token, state);
   const remote = new Hither({ url, token: agentToken });
   await writeFile(
     join(state, "device.json"),
@@ -204,7 +207,7 @@ try {
     }),
     { mode: 0o600 }
   );
-  daemon = spawn(process.execPath, ["dist/public/hither-daemon.mjs", "run"], {
+  daemon = spawn(helperExecutable, ["run"], {
     env: {
       ...process.env,
       HITHER_STATE_DIR: state,
@@ -235,11 +238,11 @@ try {
   const cliEnv = { ...process.env, HITHER_STATE_DIR: state };
   const listLocalSessions = () =>
     JSON.parse(
-      execFileSync(
-        process.execPath,
-        ["dist/public/hither-daemon.mjs", "sessions", "list"],
-        { env: cliEnv, encoding: "utf-8", timeout: 6000 }
-      )
+      execFileSync(helperExecutable, ["sessions", "list"], {
+        env: cliEnv,
+        encoding: "utf-8",
+        timeout: 6000,
+      })
     );
   const cliSession = await call("shell.start", { command: "sleep 60" });
   assert.ok(
@@ -247,11 +250,10 @@ try {
       (s) => s.id === cliSession.sessionId && s.command === "sleep 60"
     )
   );
-  execFileSync(
-    process.execPath,
-    ["dist/public/hither-daemon.mjs", "sessions", "kill", cliSession.sessionId],
-    { env: cliEnv, stdio: "pipe" }
-  );
+  execFileSync(helperExecutable, ["sessions", "kill", cliSession.sessionId], {
+    env: cliEnv,
+    stdio: "pipe",
+  });
   await until(
     async () => call("shell.status", { sessionId: cliSession.sessionId }),
     (s) => s.status === "killed",

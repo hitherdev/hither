@@ -9,6 +9,13 @@ import { clientLabel } from "../../shared/product-events";
 import { createAuth } from "../account-auth";
 import { track } from "../analytics/analytics";
 import {
+  checkSelections,
+  grantMachines,
+  machineChoices,
+  machineSelections,
+} from "../connections/sharing";
+import type { MachineSelection } from "../connections/sharing";
+import {
   consentSubmissionMs,
   discoveryTtlSeconds,
 } from "../connections/timings";
@@ -105,6 +112,9 @@ async function showConsent(
       ? (env.TURNSTILE_SITE_KEY ?? null)
       : null,
     requestBinding,
+    machines: account
+      ? await machineChoices(env, account.id, client.clientId)
+      : [],
   });
   result.headers.set(
     "Set-Cookie",
@@ -132,9 +142,14 @@ async function approve(
   if (decision === "anonymous") {
     await verifyTurnstile(request, env, input, await hash(query));
   }
+  // Checked before the answer is recorded, so a refused choice can be redone.
+  const machines =
+    decision === "allow" && account
+      ? await checkSelections(env, account.id, formSelections(input))
+      : [];
   await markSubmitted(env, submission);
   const headers = new Headers(request.headers);
-  await approveSubject(env, decision, client, headers, account);
+  const agentId = await approveSubject(env, decision, client, headers, account);
   const result = await createAuth(env).api.oauth2Consent({
     headers,
     body: {
@@ -144,6 +159,10 @@ async function approve(
       scope: params.get("scope") ?? "mcp",
     },
   });
+  // Machine access follows the app's sign-in, never a cancelled one.
+  if (account && agentId) {
+    await grantMachines(env, account.id, agentId, machines);
+  }
   oauthCheckpoint("consent_approved");
   track(env, [
     {
@@ -342,8 +361,49 @@ async function approveSubject(
     headers.set("Cookie", cookie.split(";")[0] ?? "");
     await ensureOAuthAgent(env, user.id, client.clientId, name, true);
   } else if (decision === "allow" && account) {
-    await ensureOAuthAgent(env, account.id, client.clientId, name, false);
+    return await ensureOAuthAgent(
+      env,
+      account.id,
+      client.clientId,
+      name,
+      false
+    );
   }
+  return null;
+}
+
+/**
+ * The machines checked on the Connect screen. Each field has its own name,
+ * like `read:<machine>` or `server:<machine>:<server>`, so a plain form works.
+ */
+function formSelections(input: URLSearchParams): MachineSelection[] {
+  const keys = [...input.keys()];
+  const selections = keys
+    .filter((key) => key.startsWith("machine:"))
+    .map((key) => {
+      const id = key.slice("machine:".length);
+      const server = `server:${id}:`;
+      return {
+        deviceId: id,
+        revision: Number(input.get(`revision:${id}`)),
+        permissions: {
+          read: input.get(`read:${id}`) ?? "off",
+          write: input.get(`write:${id}`) ?? "off",
+          terminal: input.get(`terminal:${id}`) ?? "off",
+          browser: input.has(`browser:${id}`),
+          desktop: input.has(`desktop:${id}`),
+          mcp: input.has(`mcp:${id}`),
+        },
+        mcpServers: keys
+          .filter((name) => name.startsWith(server))
+          .map((name) => name.slice(server.length)),
+      };
+    });
+  const parsed = machineSelections.safeParse(selections);
+  if (!parsed.success) {
+    throw new OAuthError("invalid_machine_selection");
+  }
+  return parsed.data;
 }
 
 const authorizePath = "/api/auth/oauth2/authorize";

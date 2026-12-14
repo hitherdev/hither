@@ -14,6 +14,7 @@ import type {
   HelperCall as Call,
   OperationReply as Result,
 } from "../shared/protocol";
+import { releaseInfo } from "./release";
 
 export interface Config {
   url: string;
@@ -26,7 +27,8 @@ export const stateDir =
 export const configPath = join(stateDir, "device.json");
 const auditPath = join(stateDir, "activity.jsonl");
 export const maxContent = 1_000_000;
-export const baseUrl = process.env.HITHER_URL ?? "https://hither.dev";
+export const baseUrl =
+  process.env.HITHER_URL ?? releaseInfo()?.origin ?? "https://hither.dev";
 
 export function pathOf(value: unknown): string {
   if (typeof value !== "string" || !value) {

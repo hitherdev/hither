@@ -237,27 +237,28 @@ export function InstallCommand({
   return (
     <section className="mb-7">
       <h2 className={style.title}>
-        {accountManagement
-          ? "Run this on the computer"
-          : "Then run this on the computer"}
+        {accountManagement ? "Add this machine" : "Finish on the machine"}
       </h2>
       <p className={style.text}>
-        It installs a small helper (no admin rights needed), then asks you to
-        approve right there.{" "}
-        {accountManagement &&
-          "This adds the computer to your account. Agents already connected keep their access; new ones still need your approval."}
+        {accountManagement
+          ? "Approve in the helper to add this machine to your account. Existing access stays the same."
+          : "Review the request in the helper before you approve."}
       </p>
       {setupCode && (
-        <p className={style.text}>
-          Setup code: <strong className={style.code}>{setupCode}</strong>
-        </p>
+        <>
+          <Button asChild {...style.open}>
+            <a href={`hither://connect?code=${setupCode}`}>Open in Hither</a>
+          </Button>
+          <p className={cn(style.text, "mt-3")}>
+            Didn’t open? Enter this code in the helper instead.{" "}
+            <strong className={style.code}>{setupCode}</strong>
+          </p>
+        </>
       )}
       <MacDownload />
-      {setupCode && (
-        <Button asChild {...style.open}>
-          <a href={`hither://connect?code=${setupCode}`}>Open in Hither</a>
-        </Button>
-      )}
+      <p className={style.text}>
+        Or install from a terminal. No admin rights needed.
+      </p>
       <PlatformCommand
         command={command}
         windowsCommand={windowsCommand}
@@ -517,9 +518,11 @@ function SetupProgress({ data }: { data: ConnectionView }) {
   const { phone } = useVisitor();
   return (
     <>
-      <p className="mb-5 text-[0.875rem]">
-        Commands run as your computer user until <AccessEnds data={data} />.
-      </p>
+      {data.permissions.terminal !== "off" && (
+        <p className="mb-5 text-[0.875rem]">
+          Commands run under your user account until <AccessEnds data={data} />.
+        </p>
+      )}
       {data.installCommand && data.windowsInstallCommand && (
         <InstallCommand
           setupCode={data.setupCode}

@@ -17,33 +17,17 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { archivePath, macRelease, newerRelease } from "../shared/mac-release";
-import {
-  beginUpdate,
-  cancelUpdate,
-  holdUpdateRecovery,
-  updateIdle,
-} from "./activity";
+import { beginUpdate, cancelUpdate, holdUpdateRecovery } from "./activity";
+import { helperBundleIdentifier } from "./bundle-info";
 import { waitForFile } from "./file-event";
 import { claimInteraction, interactionBusy } from "./local-interaction";
-import { macBundleRoot } from "./mac-app";
-import { helperBundleIdentifier } from "./os-runtime";
+import { macBundleRoot, releaseInfo } from "./release";
 import { xmlEscape } from "./service";
 import { baseUrl, stateDir } from "./state";
-import { nextUpdateCheck } from "./update-schedule";
+import { downloadArtifact } from "./update";
+import type { AvailableRelease, UpdatePlatform } from "./update";
 
 const execute = promisify(execFile);
-function verifyArchive(
-  bytes: Buffer,
-  expected: { size: number; sha256: string }
-): void {
-  if (
-    bytes.length !== expected.size ||
-    createHash("sha256").update(bytes).digest("hex") !== expected.sha256
-  ) {
-    throw new Error("release_checksum_mismatch");
-  }
-}
 function validateArchivePaths(list: string): void {
   const paths = list.trim().split("\n");
   if (
@@ -69,41 +53,13 @@ async function rejectLinks(path: string): Promise<void> {
     }
   }
 }
-async function stageRelease(work: string, current: string) {
-  const response = await fetch(`${baseUrl}/checksums.json`, {
-    redirect: "error",
-    signal: AbortSignal.timeout(30_000),
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    throw new Error("release_manifest_unavailable");
-  }
-  const json: unknown = await response.json();
-  const release = macRelease.parse((json as { mac?: unknown }).mac);
-  if (
-    release.origin !== baseUrl ||
-    !newerRelease(release.version, process.env.HITHER_APP_VERSION!)
-  ) {
-    return null;
-  }
-  if (process.arch !== "arm64" && process.arch !== "x64") {
-    throw new Error("unsupported_release_architecture");
-  }
-  const expected = release.architectures[process.arch];
-  const download = await fetch(
-    `${baseUrl}${archivePath(release.version, process.arch)}`,
-    { redirect: "error", signal: AbortSignal.timeout(120_000) }
-  );
-  if (
-    !download.ok ||
-    Number(download.headers.get("content-length")) !== expected.size
-  ) {
-    throw new Error("release_size_mismatch");
-  }
-  const bytes = Buffer.from(await download.arrayBuffer());
-  verifyArchive(bytes, expected);
+async function stageRelease(
+  work: string,
+  current: string,
+  release: AvailableRelease
+) {
   const zip = join(work, "release.zip");
-  await writeFile(zip, bytes);
+  await downloadArtifact(baseUrl, release, zip);
   const { stdout } = await execute("/usr/bin/unzip", ["-Z1", zip], {
     maxBuffer: 4_000_000,
   });
@@ -116,6 +72,7 @@ async function stageRelease(work: string, current: string) {
     throw new Error("release_symlink_refused");
   }
   await execute("/usr/bin/ditto", ["-xk", zip, work]);
+  await rm(zip, { force: true });
   const staged = join(work, "Hither.app");
   await rejectLinks(staged);
   await validateBundle(staged, release.version);
@@ -171,101 +128,39 @@ let pendingUpdate:
       release: { staged: string; version: string; current: string };
     }
   | undefined;
-let checking = false;
-let checkRequested = false;
-export const macUpdateStaged = () => Boolean(pendingUpdate);
-export async function restartToUpdate() {
+const restartToUpdate = async () => {
   if (!pendingUpdate) {
-    throw new Error("No update is staged. Choose Check for updates.");
+    return false;
   }
   if ((await interactionBusy()) || !beginUpdate()) {
-    throw new Error(
-      "Hither is busy or was recently active. Wait until calls and Terminal sessions finish and Hither has been idle for five minutes, then try again."
-    );
+    return false;
   }
   let unlock: (() => Promise<void>) | undefined;
   try {
     unlock = await claimInteraction();
     await launchUpdater(pendingUpdate.work, pendingUpdate.release);
     pendingUpdate = undefined;
+    return true;
   } catch (error) {
     cancelUpdate();
     await unlock?.();
     throw error;
   }
-}
-export async function checkMacUpdate() {
-  checkRequested = true;
-  if (
-    checking ||
-    process.platform !== "darwin" ||
-    !macBundleRoot() ||
-    !process.env.HITHER_APP_VERSION ||
-    process.env.HITHER_NO_UPDATE === "1" ||
-    existsSync(join(stateDir, "disable-updates"))
-  ) {
-    throw new Error(
-      "Update checking is unavailable, disabled, or already in progress."
-    );
-  }
-  checking = true;
-  try {
-    return await checkUpdate(true);
-  } finally {
-    checking = false;
-  }
-}
-async function checkUpdate(
-  manual = false
-): Promise<"busy" | "ready" | "current" | "scheduled"> {
-  if (pendingUpdate) {
-    if (!updateIdle() || (await interactionBusy())) {
-      return "busy";
-    }
-    if (!manual) {
-      await restartToUpdate();
-    }
-    return "ready";
-  }
-  await cleanFinishedUpdates();
-  const schedule = join(stateDir, "update-schedule.json");
-  const saved = z
-    .object({ next: z.number() })
-    .parse(
-      JSON.parse(await readFile(schedule, "utf-8").catch(() => '{"next":0}'))
-    );
-  const force = manual || checkRequested;
-  if (!force && !updateIdle()) {
-    return "busy";
-  }
-  if (checkScheduled(force, saved.next)) {
-    return "scheduled";
-  }
-  const result = await stageUpdate();
-  checkRequested = false;
-  await writeFile(schedule, JSON.stringify({ next: nextUpdateCheck() }), {
-    mode: 0o600,
-  });
-  return result;
-}
+};
 
-async function stageUpdate(): Promise<"ready" | "current"> {
+async function stageUpdate(release: AvailableRelease): Promise<void> {
   const current = macBundleRoot()!;
   await cleanStagedBundles(dirname(current));
-  const work = await mkdtemp(join(dirname(current), ".update-"));
+  const work = await mkdtemp(join(dirname(current), ".hither-update-"));
   let handedOff = false;
   let staged: string | undefined;
   try {
-    const release = await stageRelease(work, current);
-    staged = release?.staged;
-    if (release) {
-      pendingUpdate = { work, release };
-      handedOff = true;
-    }
-    return release ? "ready" : "current";
+    const result = await stageRelease(work, current, release);
+    ({ staged } = result);
+    pendingUpdate = { work, release: result };
+    handedOff = true;
   } finally {
     if (!handedOff) {
-      cancelUpdate();
       if (staged) {
         await rm(staged, { recursive: true, force: true });
       }
@@ -273,24 +168,29 @@ async function stageUpdate(): Promise<"ready" | "current"> {
     }
   }
 }
-export async function startMacUpdates(): Promise<void> {
-  if (
-    process.platform !== "darwin" ||
-    !macBundleRoot() ||
-    !process.env.HITHER_APP_VERSION
-  ) {
-    return;
+
+/**
+ * Prepares the signed-bundle update path: resumes an interrupted swap,
+ * confirms a finished one to its updater and cleans earlier work once, at
+ * startup. Returns the platform the shared update schedule drives.
+ */
+export async function macUpdatePlatform(): Promise<UpdatePlatform | undefined> {
+  const root = macBundleRoot();
+  const version = releaseInfo()?.version;
+  if (process.platform !== "darwin" || !root || !version) {
+    return undefined;
   }
   if (await resumeInterruptedUpdate()) {
-    return;
+    return undefined;
   }
-  await cleanStagedBundles(dirname(macBundleRoot()!));
+  await cleanFinishedUpdates();
+  await cleanStagedBundles(dirname(root));
   const expected = join(stateDir, "update-expect.json");
   if (existsSync(expected)) {
     const value = z
       .object({ version: z.string(), nonce: z.string() })
       .parse(JSON.parse(await readFile(expected, "utf-8")));
-    if (value.version === process.env.HITHER_APP_VERSION) {
+    if (value.version === version) {
       await writeFile(
         join(stateDir, "update-ready.json.tmp"),
         JSON.stringify({ ...value, pid: process.pid }),
@@ -302,24 +202,11 @@ export async function startMacUpdates(): Promise<void> {
       );
     }
   }
-  if (
-    process.env.HITHER_NO_UPDATE === "1" ||
-    existsSync(join(stateDir, "disable-updates"))
-  ) {
-    return;
-  }
-  const timer = setInterval(() => {
-    if (checking) {
-      return;
-    }
-    checking = true;
-    void checkUpdate()
-      .catch((error: unknown) => console.error("update_failed", error))
-      .finally(() => {
-        checking = false;
-      });
-  }, 60_000);
-  timer.unref();
+  return {
+    staged: () => Boolean(pendingUpdate),
+    stage: stageUpdate,
+    apply: restartToUpdate,
+  };
 }
 
 // The installed, signed bundle is the trust anchor; the download cannot choose it.
@@ -376,7 +263,7 @@ async function validateBundle(staged: string, version: string) {
     .object({
       origin: z.string(),
       version: z.string(),
-      architecture: z.string(),
+      target: z.string(),
     })
     .parse(
       JSON.parse(
@@ -386,7 +273,7 @@ async function validateBundle(staged: string, version: string) {
   if (
     config.origin !== baseUrl ||
     config.version !== version ||
-    config.architecture !== process.arch
+    config.target !== `darwin-${process.arch}`
   ) {
     throw new Error("release_configuration_mismatch");
   }
@@ -407,7 +294,7 @@ async function cleanStagedBundles(root: string): Promise<void> {
   const entries = await readdir(root);
   const protectedPaths = new Set([pendingUpdate?.release.staged]);
   for (const name of entries) {
-    if (!name.startsWith(".update-")) {
+    if (!name.startsWith(".hither-update-")) {
       continue;
     }
     const plan = join(root, name, "plan.json");
@@ -436,7 +323,7 @@ async function cleanStagedBundles(root: string): Promise<void> {
 async function cleanFinishedUpdates() {
   const root = dirname(macBundleRoot()!);
   for (const name of await readdir(root)) {
-    if (!name.startsWith(".update-")) {
+    if (!name.startsWith(".hither-update-")) {
       continue;
     }
     const work = join(root, name);
@@ -467,7 +354,7 @@ async function resumeInterruptedUpdate(
   root = dirname(macBundleRoot()!)
 ): Promise<boolean> {
   for (const name of await readdir(root)) {
-    if (!name.startsWith(".update-")) {
+    if (!name.startsWith(".hither-update-")) {
       continue;
     }
     const work = join(root, name);
@@ -499,8 +386,4 @@ async function resumeInterruptedUpdate(
     return true;
   }
   return false;
-}
-
-function checkScheduled(manual: boolean, next: number) {
-  return !manual && next > Date.now();
 }

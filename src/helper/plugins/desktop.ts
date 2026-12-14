@@ -1,104 +1,66 @@
 import { execFile, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmod, copyFile, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { desktopPackage } from "../../shared/desktop-backend";
 import type { AccessPolicy } from "../../shared/protocol";
 import {
   isSnapshotToolName,
   truncateSnapshotResult,
 } from "../../shared/snapshot-truncation";
+import { toolDirectory } from "../release";
 import { BundledMcp } from "./bundled-mcp";
-import { cachedBundledTool, ensureBundledTool } from "./command";
-import type { BundledToolSpec } from "./command";
+import {
+  acquireDesktop,
+  releaseController,
+  setDesktopStop,
+} from "./desktop-control";
+import type { DesktopControl } from "./desktop-control";
 import { DesktopGrants } from "./desktop-grants";
 import { CursorOverlay } from "./desktop-overlay";
 
 const execute = promisify(execFile);
 
-interface AgentDesktopPlatform {
-  binaryName: string;
-  helperName?: string;
-}
-
-const AGENT_DESKTOP_PLATFORMS: Partial<Record<string, AgentDesktopPlatform>> = {
-  "darwin-arm64": {
-    binaryName: "agent-desktop-darwin-arm64",
-    helperName: "agent-desktop-macos-helper",
-  },
-  "darwin-x64": {
-    binaryName: "agent-desktop-darwin-x64",
-    helperName: "agent-desktop-macos-helper",
-  },
-  "linux-arm64": {
-    binaryName: "agent-desktop-linux-arm64",
-    helperName: "agent-desktop-linux-clipboard-owner",
-  },
-  "linux-x64": {
-    binaryName: "agent-desktop-linux-x64",
-    helperName: "agent-desktop-linux-clipboard-owner",
-  },
-  "win32-arm64": { binaryName: "agent-desktop-win32-arm64.exe" },
-  "win32-x64": { binaryName: "agent-desktop-win32-x64.exe" },
+// scripts/stage-tools.mjs ships the matching binary and companion per target.
+const binaries: Partial<Record<string, string>> = {
+  "darwin-arm64": "agent-desktop-darwin-arm64",
+  "darwin-x64": "agent-desktop-darwin-x64",
+  "linux-arm64": "agent-desktop-linux-arm64",
+  "linux-x64": "agent-desktop-linux-x64",
+  "win32-arm64": "agent-desktop-win32-arm64.exe",
+  "win32-x64": "agent-desktop-win32-x64.exe",
 };
 
-function currentPlatform(): { key: string; entry: AgentDesktopPlatform } {
+/** The bundled desktop tool, or undefined when this platform or install has none. */
+function agentDesktop(): string | undefined {
   const key = `${process.platform}-${process.arch}`;
-  const entry = AGENT_DESKTOP_PLATFORMS[key];
-  if (!entry) {
-    throw new Error(`desktop_platform_unsupported: ${key}`);
+  const name = binaries[key];
+  if (!name) {
+    return undefined;
   }
-  return { key, entry };
+  const path = join(toolDirectory("agent-desktop"), "bin", name);
+  return existsSync(path) ? path : undefined;
 }
 
-async function verifySha256(filePath: string): Promise<void> {
-  const expected = (await readFile(`${filePath}.sha256`, "utf-8")).trim();
-  const actual = createHash("sha256")
-    .update(await readFile(filePath))
-    .digest("hex");
-  if (!expected || actual !== expected.toLowerCase()) {
-    throw new Error("desktop_binary_checksum_mismatch");
+function requireAgentDesktop(): string {
+  const path = agentDesktop();
+  if (!path) {
+    if (!binaries[`${process.platform}-${process.arch}`]) {
+      throw new Error(
+        `desktop_platform_unsupported: ${process.platform}-${process.arch}`
+      );
+    }
+    throw new Error(
+      "desktop_tool_missing: This Hither installation is incomplete. Install Hither again from the setup page."
+    );
   }
+  return path;
 }
-
-async function prepareAgentDesktop(packageDir: string): Promise<void> {
-  const { key, entry } = currentPlatform();
-  const binDir = join(packageDir, "bin");
-  const binaryPath = join(binDir, entry.binaryName);
-  await verifySha256(binaryPath);
-  if (process.platform !== "win32") {
-    await chmod(binaryPath, 0o755);
-  }
-  if (!entry.helperName) {
-    return;
-  }
-  const bundledHelper = join(binDir, `${entry.helperName}-${key}`);
-  const helperPath = join(binDir, entry.helperName);
-  await verifySha256(bundledHelper);
-  await copyFile(bundledHelper, helperPath);
-  if (process.platform !== "win32") {
-    await chmod(helperPath, 0o755);
-  }
-}
-
-const agentDesktopTool: BundledToolSpec = {
-  packageName: desktopPackage.name,
-  version: desktopPackage.version,
-  errorPrefix: "desktop",
-  prepare: prepareAgentDesktop,
-  resolveCommand: (packageDir, args) => {
-    const { entry } = currentPlatform();
-    return { executable: join(packageDir, "bin", entry.binaryName), args };
-  },
-};
 
 async function runAgentDesktop(args: string[]): Promise<string> {
-  const command = await ensureBundledTool(agentDesktopTool, args);
-  const { stdout } = await execute(command.executable, command.args, {
+  const { stdout } = await execute(requireAgentDesktop(), args, {
     timeout: 45_000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
@@ -107,12 +69,11 @@ async function runAgentDesktop(args: string[]): Promise<string> {
 }
 
 function runAgentDesktopNow(args: string[]): void {
-  // Process exit must never trigger a network install.
-  const command = cachedBundledTool(agentDesktopTool, args);
-  if (!command) {
+  const executable = agentDesktop();
+  if (!executable) {
     return;
   }
-  spawnSync(command.executable, command.args, {
+  spawnSync(executable, args, {
     timeout: 10_000,
     stdio: "ignore",
     windowsHide: true,
@@ -126,12 +87,9 @@ process.once("exit", () => cursor.endAllNow());
 
 const desktop = new BundledMcp(async () => {
   const session = await cursor.start();
-  const command = await ensureBundledTool(
-    agentDesktopTool,
-    session ? ["mcp", "--session", session] : ["mcp"]
-  );
   return {
-    ...command,
+    executable: requireAgentDesktop(),
+    args: session ? ["mcp", "--session", session] : ["mcp"],
     stopped: async () => {
       users.clear();
       if (session) {
@@ -174,9 +132,43 @@ const macGrants = new DesktopGrants(
       .object({ data: z.object({ permissions: z.unknown() }) })
       .parse(JSON.parse(stdout)).data.permissions;
   },
-  () =>
-    cachedBundledTool(agentDesktopTool, ["permissions", "--guide"])?.executable
+  () => agentDesktop()
 );
+
+const unchecked: DesktopControl = {
+  admit: () => {
+    /* Local callers act as the person; listing reads nothing on screen. */
+  },
+  confirm: () => {
+    /* Nothing to confirm. */
+  },
+};
+
+async function controlFor(
+  name: string,
+  policy?: AccessPolicy
+): Promise<DesktopControl> {
+  if (!policy) {
+    return unchecked;
+  }
+  const control =
+    name === "tools/list" ? unchecked : await acquireDesktop(policy.authority);
+  users.add(policy.authority);
+  return control;
+}
+
+function checkRevocation(policy?: AccessPolicy): void {
+  if (!policy) {
+    return;
+  }
+  const cutoff = Math.max(
+    revokedBefore,
+    revocations.get(policy.authority) ?? 0
+  );
+  if (cutoff && (policy.checkedAt ?? 0) <= cutoff) {
+    throw new Error("connection_policy_changed");
+  }
+}
 
 export async function callDesktop(
   args: Record<string, unknown>,
@@ -184,18 +176,17 @@ export async function callDesktop(
 ): Promise<unknown> {
   const name = z.string().parse(args.name);
   await checkDesktop(name);
-  if (policy) {
-    const cutoff = Math.max(
-      revokedBefore,
-      revocations.get(policy.authority) ?? 0
-    );
-    if (cutoff && (policy.checkedAt ?? 0) <= cutoff) {
-      throw new Error("connection_policy_changed");
-    }
-    users.add(policy.authority);
-  }
+  checkRevocation(policy);
+  // Listing tools reads nothing on screen; every other call takes control.
+  const control = await controlFor(name, policy);
   try {
-    const result = await desktop.call(name, args.arguments);
+    // Startup can take a while: Stop, revocation or a handover in that time
+    // must stop the call before it reaches the server, not after.
+    const result = await desktop.call(name, args.arguments, () => {
+      checkRevocation(policy);
+      control.admit();
+    });
+    control.confirm();
     macGrants.invalidateFor(result);
     return isSnapshotToolName(name)
       ? truncateSnapshotResult(result, { kind: "desktop" })
@@ -211,6 +202,7 @@ export async function releaseDesktop(
   authority?: string,
   before = Date.now()
 ): Promise<void> {
+  releaseController(authority);
   if (authority === undefined) {
     revokedBefore = Math.max(revokedBefore, before);
     users.clear();
@@ -233,6 +225,12 @@ export async function releaseDesktop(
   }
 }
 
+// Stop ends the session for everyone, releasing held inputs with the server.
+setDesktopStop(async () => {
+  users.clear();
+  await desktop.stop();
+});
+
 export function desktopUsers(): string[] {
   return [...users];
 }
@@ -254,12 +252,12 @@ export async function desktopPermissionStatus(): Promise<unknown> {
   return await permissionRead;
 }
 async function readCachedPermissions(): Promise<unknown> {
-  // A menu read must never install a tool or request an OS grant.
-  const command = cachedBundledTool(agentDesktopTool, ["permissions"]);
-  if (!command) {
+  // A menu read must never request an OS grant.
+  const executable = agentDesktop();
+  if (!executable) {
     return undefined;
   }
-  const { stdout } = await execute(command.executable, command.args, {
+  const { stdout } = await execute(executable, ["permissions"], {
     timeout: 5000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,

@@ -1,15 +1,18 @@
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 
+import { helperProtocolVersion } from "../shared/protocol";
 import { api } from "./api";
-import { daemonUpdateStatus } from "./daemon-update";
+import { forgetAll } from "./approvals";
 import type { LocalOutput } from "./local-protocol";
-import { macUpdateStaged } from "./mac-update";
+import { desktopController, desktopPaused } from "./plugins/desktop-control";
 import { baseUrl, configPath, readConfig } from "./state";
 import type { Config } from "./state";
+import { updateStatus } from "./update";
 
 export async function revokeMachine(config: Config): Promise<void> {
   await api("/api/device/revoke", config.token, {}, config.url);
+  await forgetAll();
   await rm(configPath);
 }
 export async function machineStatus(
@@ -17,14 +20,19 @@ export async function machineStatus(
   config = readConfig
 ): Promise<LocalOutput<"status">> {
   const current = await savedConfig(config);
-  const update = await daemonUpdateStatus();
+  const update = await updateStatus();
   return {
-    ...update,
-    appVersion: process.env.HITHER_APP_VERSION ?? null,
+    protocolVersion: helperProtocolVersion,
+    appVersion: update.version,
+    lastUpdateCheck: update.lastUpdateCheck,
+    updateStaged: update.updateStaged,
     pid: state === "stopped" ? null : process.pid,
+    desktop: {
+      controller: desktopController()?.name ?? null,
+      paused: desktopPaused(),
+    },
     state: state === "stopped" ? "stopped" : current ? state : "unpaired",
     ...machineIdentity(current),
-    updateStaged: macUpdateStaged() || update.updateStaged,
   };
 }
 

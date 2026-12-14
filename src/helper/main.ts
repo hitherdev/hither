@@ -1,20 +1,19 @@
-import { delimiter } from "node:path";
-
 import { main } from "./cli";
-import { notify } from "./consent-dialog";
-import { runtimeDirectory } from "./plugins/command";
+import { notify, SetupDialogError } from "./consent-dialog";
 import { humanError } from "./prompt";
+import { macBundleRoot } from "./release";
 
 process.title = "Hither";
 
-// Background services must also find the installer's private Node/npm runtime.
-process.env.PATH = `${runtimeDirectory()}${delimiter}${process.env.PATH ?? ""}`;
 main().catch(async (error: unknown) => {
-  if (
-    process.platform === "darwin" &&
-    !process.argv[2] &&
-    process.env.HITHER_APP_VERSION
-  ) {
+  if (error instanceof SetupDialogError) {
+    // HitherLauncher shows the error independently of the failed dialog.
+    console.error(error.message);
+    process.exitCode = 2;
+    return;
+  }
+  // Opening the Mac app has no terminal to print to.
+  if (process.platform === "darwin" && !process.argv[2] && macBundleRoot()) {
     await notify(humanError(error));
   }
   console.error(humanError(error));

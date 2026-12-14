@@ -19,9 +19,14 @@ export async function testSignInBrowser({
   });
 }
 
-export async function testShellControlsBrowser({ origin, setupUrl, state }) {
+export async function testShellControlsBrowser({
+  origin,
+  setupUrl,
+  setupCode,
+  state,
+}) {
   await withBrowser(state, "shell-controls-browser", async (client) => {
-    await exerciseShellControls(client, { origin, setupUrl });
+    await exerciseShellControls(client, { origin, setupUrl, setupCode });
   });
 }
 
@@ -477,7 +482,7 @@ async function exerciseEmailCode(page, options) {
   );
 }
 
-async function exerciseShellControls(page, { origin, setupUrl }) {
+async function exerciseShellControls(page, { origin, setupUrl, setupCode }) {
   await page.setPhoneViewport();
   await page.navigate(`${origin}/dashboard?pane=helper`);
   const trigger = 'button[aria-label="Open dashboard navigation"]';
@@ -535,6 +540,28 @@ async function exerciseShellControls(page, { origin, setupUrl }) {
     ),
     "true",
     "The Files disclosure shows the existing read permission"
+  );
+  await assertPhoneLayout(page, ".setup");
+  await page.evaluate('document.querySelector("input[value=look]").click()');
+  await page.evaluate(`${continueButton}.click()`);
+  await page.wait('a[href^="hither:"]');
+  // Capture the actual click without launching the host machine's helper.
+  assert.equal(
+    await page.evaluate(`(() => {
+      const link = Array.from(document.links).find(a => a.textContent === "Open in Hither");
+      let destination;
+      document.addEventListener("click", event => {
+        if (!event.defaultPrevented) destination = event.target.closest("a").href;
+        event.preventDefault();
+      }, {once:true});
+      link.click();
+      return destination;
+    })()`),
+    `hither://connect?code=${setupCode}`
+  );
+  assert.doesNotMatch(
+    await page.evaluate("document.body.innerText"),
+    /commands run/i
   );
   await assertPhoneLayout(page, ".setup");
   console.log(
