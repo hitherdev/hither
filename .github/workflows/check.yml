@@ -43,7 +43,7 @@ jobs:
           windows=true
 
           macos_re='^(src/helper/terminal/|src/helper/plugins/|src/helper/(default-blocks|shutdown|state|mcp|health|revocations)\.ts$|src/shared/|tests/helper/sandbox\.test\.mjs$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
-          windows_re='^(src/helper/(service|os-runtime|state|bundle-info)\.ts$|src/helper/plugins/command\.ts$|src/shared/|public/install\.ps1$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+          windows_re='^(src/helper/(service|release|update|state|bundle-info)\.ts$|scripts/(build-helper|stage-tools)\.mjs$|packages/helper-tools/|src/shared/|public/install\.ps1$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
 
           match_paths() {
             local files="$1"
@@ -139,6 +139,7 @@ jobs:
         with:
           sandbox: "true"
       - run: npm run build
+      - run: npm run build:helper
       - id: shell
         name: Install chrome-headless-shell
         run: |
@@ -155,15 +156,13 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' && needs.plan.outputs.windows == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-        with:
-          bun: "false"
       - name: Test real Windows background startup
         run: node tests/platform/windows-service-test.mjs
-      - name: Test private runtime bootstrap
+      - name: Test release install
         shell: powershell
         run: ./tests/platform/installer-windows-test.ps1
 

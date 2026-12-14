@@ -67,7 +67,7 @@ The common steps have their own actions:
 
 For anything else, use `call`: `name: "tools/list"` lists the browser's tools, `name: "tools/describe"` with `arguments: {"name": "<tool>"}` gives one tool's full input, and a tool's `name` with `arguments` calls it. These actions are MCP only; REST has `browser.call`.
 
-Leave out `profile` to use the sign-ins the person copied in, or a blank browser if they haven't. If a site needs a sign-in the browser lacks, ask the person to refresh their copy from the Hither icon ([browser sign-ins](browser-sessions.md)). The first browser call on a machine may download Chromium and return a `jobId`; call `jobs` `wait` with it.
+Leave out `profile` to use the browser the person chose: their copy of sign-ins, or a blank browser. The browser is a visible window the person can watch. One agent uses a profile at a time; call `release` when you finish. If a site needs a sign-in the browser lacks, ask the person to choose **Pause AI & take over** (or **Sign-ins** → **Sign in yourself** when idle) in Hither, sign in, then **Return control** ([browser sign-ins](browser-sessions.md#watch-take-over-and-hand-back)). The first browser call on a machine may download Chromium and return a `jobId`; call `jobs` `wait` with it.
 
 ## Use the desktop (beta)
 
@@ -82,9 +82,19 @@ For anything else, use `call` with `tools/list`, `tools/describe`, then a tool's
 
 `desktop_accessibility_required` or `desktop_screen_recording_required` means the person must allow Hither in macOS System Settings. Give them the error's instruction and wait until they say it's done. `desktop_graphical_session_required` means the machine has no desktop session.
 
+One agent controls the desktop at a time, and the machine shows who with a Stop button. `desktop_busy` means another agent is using it; retry later. `desktop_paused` means the person pressed Stop: only they can resume, from the Hither window or with `hither desktop resume`, so ask them and wait. `desktop_stopped` means control ended while your action ran: its effect is unknown, so take a fresh snapshot before acting again. `desktop_indicator_unavailable` means Hither can't show its Stop control on that machine, so desktop control stays off.
+
 ## Use the machine's MCP servers
 
-`local_mcp` `servers` lists the MCP servers set up on the machine for Claude, Codex, Cursor or Windsurf. Then `tools` with `server`, and `call` with `server`, `tool` and `arguments`. You need `mcp` in your permissions; ask for it in `devices` `connect`.
+`local_mcp` `servers` lists the MCP servers set up on the machine for Claude, Codex, Cursor or Windsurf. Then `tools` with `server`, and `call` with `server`, `tool` and `arguments`. A server ID you already know works directly, without listing first. You need `mcp` in your permissions; ask for it in `devices` `connect`.
+
+Only the person at the machine decides which servers you can use, in the Hither window or with `hither mcp`. Servers switched off in their own app are left out. A company endpoint outside the machine, such as `https://mcp.example.internal`, stays unavailable until the person allows it there.
+
+- `mcp_server_off` means the person turned it off in Hither. `mcp_server_disabled_in_source` means it is switched off in the app that set it up.
+- `mcp_server_needs_local_selection` means the person must allow that company endpoint on the machine, or allow it again after its sign-in changed.
+- `mcp_server_command_missing` means the server's program isn't installed on the machine. `mcp_server_project_scoped`, `mcp_server_unsupported` and `mcp_server_malformed` mean Hither can't run that definition.
+
+Ask the person; don't retry until they say it's done.
 
 ## Wait for a job
 

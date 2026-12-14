@@ -19,18 +19,18 @@ const updatePlan = z.object({
   nonce: z.string(),
   job: z.string(),
 });
-// Foundation retains the backup even on success. Every variable is argv data.
+// Update swaps keep a backup for rollback. An install needs only atomic replacement.
 const swapScript = `ObjC.import('Foundation');
 function run(argv) {
   var error = Ref();
   var ok = $.NSFileManager.defaultManager.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError(
-    $.NSURL.fileURLWithPath(argv[0]), $.NSURL.fileURLWithPath(argv[1]), argv[2], 2, null, error);
+    $.NSURL.fileURLWithPath(argv[0]), $.NSURL.fileURLWithPath(argv[1]), argv[2], Number(argv[3]), Ref(), error);
   if (!ok) throw new Error(ObjC.unwrap(error[0].localizedDescription));
 }`;
 export async function replaceBundle(
   current: string,
   staged: string,
-  backup: string
+  backup?: string
 ): Promise<void> {
   await execute("/usr/bin/osascript", [
     "-l",
@@ -39,7 +39,8 @@ export async function replaceBundle(
     swapScript,
     current,
     staged,
-    basename(backup),
+    backup ? basename(backup) : `${basename(dirname(staged))}-previous`,
+    backup ? "2" : "0",
   ]);
 }
 async function stop(service: string): Promise<void> {

@@ -119,6 +119,8 @@ function moveFields(details: Move, now: Date) {
         pairing_used_at: now,
         setup_expires_at: null,
         permissions: details.permissions,
+        // The helper calls this only after the person approved at the machine.
+        approved_permissions: details.permissions,
       };
     }
     case "expire_request": {

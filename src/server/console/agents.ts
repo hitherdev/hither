@@ -1,11 +1,51 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { ApiError } from "../../shared/api-error";
 import { endConnection } from "../connections/state";
 import { database } from "../db/client";
-import { agents, connections } from "../db/schema";
+import { agents, connections, oauthAgents, oauthConsent } from "../db/schema";
 import { revokeOAuthAgent } from "../oauth/revocation";
 import { consoleInputs } from "./contracts";
+
+/**
+ * Chosen on purpose in the dashboard: the app's next sign-in shows the Connect
+ * screen and its machine picker again. Only the stored consent goes; tokens
+ * and machine access stay as they are.
+ */
+export async function reconnectAgent(
+  env: Env,
+  accountId: string,
+  input: unknown
+) {
+  const { agentId } = consoleInputs["reconnect-agent"].parse(input);
+  const db = database(env);
+  const subject = await db
+    .select({ clientId: oauthAgents.clientId })
+    .from(oauthAgents)
+    .innerJoin(agents, eq(agents.id, oauthAgents.agentId))
+    .where(
+      and(
+        eq(oauthAgents.agentId, agentId),
+        eq(oauthAgents.userId, accountId),
+        eq(agents.account_id, accountId),
+        isNull(agents.revoked_at)
+      )
+    )
+    .get();
+  if (!subject) {
+    throw new ApiError("agent_not_found", 404);
+  }
+  await db
+    .delete(oauthConsent)
+    .where(
+      and(
+        eq(oauthConsent.userId, accountId),
+        eq(oauthConsent.clientId, subject.clientId)
+      )
+    )
+    .run();
+  return { reconnect: true };
+}
 
 /** Ends the agent's OAuth access and every connection it holds. */
 export async function revokeAgent(env: Env, accountId: string, input: unknown) {

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { permissionsSchema } from "../../shared/permissions";
-import type { Permissions } from "../../shared/permissions";
+import type { FolderRules, Permissions } from "../../shared/permissions";
 
 export interface Device {
   id: string;
@@ -16,6 +16,14 @@ export interface Device {
   owned: boolean;
   permissions: Permissions | null;
   notify_agents: boolean;
+  /**
+   * What the person at the machine lets this account give other agents from
+   * the Connect screen; null when it may give none. Changed only there.
+   */
+  sharing: {
+    permissions: Permissions;
+    mcpServers: { id: string; name: string }[];
+  } | null;
 }
 export interface AgentWebhookHost {
   host: string;
@@ -46,6 +54,15 @@ export interface Grant {
   revoked_at: string | null;
   expires_at: number | null;
   permissions: Permissions | null;
+  /** What the person approved at the machine; dashboard edits stay within it. */
+  approved_permissions: Permissions | null;
+  /** Connected by this account within the machine's sharing limit, not at the machine. */
+  remote: boolean;
+  /**
+   * The folder rules, as paths, that edits here stay within: those approved
+   * at the machine, or for a remote grant the machine's sharing limit.
+   */
+  folder_limit: ({ permissions: Permissions } & FolderRules) | null;
 }
 export interface Rule {
   grant_id: string;
@@ -93,6 +110,7 @@ export const consoleInputs = {
     })
     .strict(),
   "revoke-agent": z.object({ agentId: z.uuid() }).strict(),
+  "reconnect-agent": z.object({ agentId: z.uuid() }).strict(),
   folder: z
     .object({
       deviceId: z.uuid(),

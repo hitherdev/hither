@@ -1,5 +1,3 @@
-import { isSea } from "node:sea";
-
 import { helperProtocolVersion } from "../shared/protocol";
 import { run } from "./connection";
 import { openDeepLink } from "./deep-link";
@@ -7,27 +5,36 @@ import { doctorCommand } from "./doctor";
 import { enroll, pair } from "./enrollment";
 import { localCommand } from "./local-cli";
 import { withInteraction } from "./local-interaction";
-import { openMacApp, macBundleRoot } from "./mac-app";
+import { openMacApp } from "./mac-app";
 import { applyMacUpdate } from "./mac-update-apply";
-import { prepareHelperRuntime } from "./os-runtime";
+import { macBundleRoot, releaseInfo, uiExecutable } from "./release";
 import { serviceInstall } from "./service";
+
+function windowSetup() {
+  return (
+    process.env.HITHER_SETUP_WINDOW === "1" &&
+    !process.env.HITHER_NO_TRAY &&
+    uiExecutable() !== null
+  );
+}
 
 const commands = new Map<string, (value: string) => Promise<void>>([
   ["deep-link", openDeepLink],
-  ["pair", async (code) => await withInteraction(async () => await pair(code))],
+  [
+    "pair",
+    async (code) =>
+      await withInteraction(async () => await pair(code, windowSetup())),
+  ],
   [
     "enroll",
-    async (code) => await withInteraction(async () => await enroll(code)),
+    async (code) =>
+      await withInteraction(async () => await enroll(code, windowSetup())),
   ],
   ["update-apply", applyMacUpdate],
   ["run", run],
   [
     "service",
     async (value) => {
-      if (value === "prepare") {
-        console.log(await prepareHelperRuntime());
-        return;
-      }
       if (value === "install") {
         await serviceInstall();
         return;
@@ -38,10 +45,15 @@ const commands = new Map<string, (value: string) => Promise<void>>([
   [
     "--version",
     async () => {
-      console.log(`hither protocol ${helperProtocolVersion}`);
+      const release = releaseInfo();
+      console.log(
+        `hither protocol ${helperProtocolVersion}${release ? ` version ${release.version}` : ""}`
+      );
     },
   ],
   ["status", async () => await localCommand(["status"])],
+  ["open", async () => await localCommand(["open"])],
+  ["update", async () => await localCommand(["update"])],
   ["revoke", async () => await localCommand(["revoke"])],
 ]);
 
@@ -55,8 +67,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     usage(true);
     return;
   }
-  // Only the downloaded app opens setup; the installer's bundle runs a script.
-  if (!command && isSea() && process.platform === "darwin" && macBundleRoot()) {
+  // Opening the Mac app runs setup, or shows the running helper's window.
+  if (!command && process.platform === "darwin" && macBundleRoot()) {
     await openMacApp();
     return;
   }
@@ -70,7 +82,15 @@ async function dispatch(args: string[]): Promise<void> {
   }
   if (
     command &&
-    ["extend", "sessions", "browser", "notifications"].includes(command)
+    [
+      "extend",
+      "sessions",
+      "browser",
+      "notifications",
+      "desktop",
+      "mcp",
+      "sharing",
+    ].includes(command)
   ) {
     return await localCommand(args);
   }
@@ -110,6 +130,8 @@ function validArguments(args: string[]): boolean {
     run: [1],
     "--version": [1],
     status: [1],
+    open: [1],
+    update: [1],
     revoke: [1],
     extend: [1, 2],
     notifications: [1, 2],
@@ -126,13 +148,29 @@ function validGroupArguments(
   subcommand: string | undefined,
   length: number
 ): boolean {
-  if (command === "sessions" && length === 1) {
+  if (
+    (command === "sessions" || command === "mcp" || command === "sharing") &&
+    length === 1
+  ) {
     return true;
   }
   const groups: Record<string, Record<string, number[]>> = {
-    service: { install: [2], prepare: [2] },
+    service: { install: [2] },
     sessions: { list: [2], kill: [3] },
-    browser: { list: [2], profiles: [2], remove: [3], import: [3, 4] },
+    desktop: { status: [2], stop: [2], resume: [2] },
+    mcp: { list: [2], on: [3], off: [3], forget: [3] },
+    sharing: { show: [2], change: [2], stop: [2] },
+    browser: {
+      list: [2],
+      profiles: [2],
+      status: [2],
+      open: [2],
+      takeover: [2],
+      return: [2],
+      use: [3],
+      remove: [3],
+      import: [3, 4],
+    },
   };
   return Boolean(subcommand && groups[command]?.[subcommand]?.includes(length));
 }
@@ -145,13 +183,19 @@ function usage(failed = false): void {
     "  deep-link URL",
     "  update-apply PLAN",
     "  run",
-    "  service install|prepare",
+    "  service install",
     "  status",
+    "  open",
+    "  update",
     "  doctor [--json] [--fix [--dry-run]]",
     "  revoke",
     "  extend [list|CONNECTION_ID]",
     "  notifications [on|off]",
     "  sessions [list|kill SESSION_ID]",
+    "  desktop status|stop|resume",
+    "  mcp [list|on SERVER_ID|off SERVER_ID|forget SERVER_ID]",
+    "  sharing [show|change|stop]",
+    "  browser status|open|takeover|return|use blank|use PROFILE_ID",
     "  browser list|profiles|import BROWSER [PROFILE_ID]|remove PROFILE_ID",
   ].join("\n");
   if (failed) {

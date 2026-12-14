@@ -1,0 +1,45 @@
+[package]
+name = "hither-ui"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "Hither's local window, tray and Stop control. It holds no permissions; the helper decides."
+
+[[bin]]
+name = "hither-ui"
+path = "src/main.rs"
+
+[dependencies]
+# Rune is pre-release: every Rune line pins the same URL and revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda", default-features = false, features = [
+  "accessibility",
+  "dbus",
+  "embedded-fonts",
+  "x11",
+  "wayland-csd-frame",
+  "metal-backend",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d3613d4cc166ba6753a76b26169d6ca7b0d1ceda" }
+
+# Keep file and line numbers in Hither backtraces without full dependency symbols.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

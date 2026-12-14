@@ -156,6 +156,9 @@ process.exit(Number(process.env.HITHER_FAKE_EXIT ?? 0));
       agentName: "Agent",
       permissions,
       expiresAt: null,
+      mcpServers: null,
+      folders: { allow: [], block: [] },
+      grantedBy: null,
     };
     const permissionWrites = [];
     const server = createServer((request, response) => {
@@ -168,6 +171,7 @@ process.exit(Number(process.env.HITHER_FAKE_EXIT ?? 0));
             JSON.stringify({
               connections: [permissionConnection],
               notifyAgents: true,
+              account: null,
             })
           );
           return;

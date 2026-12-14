@@ -13,10 +13,10 @@ import type {
 } from "../shared/protocol";
 import { api } from "./api";
 import {
-  startDaemonUpdates,
-  checkDaemonUpdate,
-  daemonConnected,
-} from "./daemon-update";
+  browserUsers,
+  reconcileBrowser,
+  revokeBrowser,
+} from "./browser/control";
 import {
   confirmDelivery,
   deliver,
@@ -34,7 +34,7 @@ import {
 } from "./health";
 import { localControl } from "./local-actions";
 import { startLocalControl } from "./local-control";
-import { checkMacUpdate, startMacUpdates } from "./mac-update";
+import { macUpdatePlatform } from "./mac-update";
 import { closeMcpClients, mcpUsers, reconcileMcp, stopMcpClients } from "./mcp";
 import {
   desktopUsers,
@@ -51,14 +51,15 @@ import {
   revokeSessions,
   installSessionShutdown,
 } from "./terminal/sessions";
-import { startTray } from "./tray";
-import type { TrayStatus } from "./tray";
+import { startUi } from "./ui";
+import type { UiStatus } from "./ui";
+import { checkForUpdate, startUpdates, updateConnected } from "./update";
 import { ReconnectController } from "./wake-recovery";
 
 let currentSocket: WebSocket | undefined;
 
 export async function run(): Promise<void> {
-  const status: TrayStatus = { state: "connecting" };
+  const status: UiStatus = { state: "connecting" };
   const recovery = new ReconnectController({
     isConnected: () => currentSocket !== undefined,
     onActiveTrigger: () => {
@@ -75,52 +76,48 @@ export async function run(): Promise<void> {
   await startLocalControl(dispatch);
   installSessionShutdown();
   setMcpShutdown(stopMcpClients);
-  await startDaemonUpdates(baseUrl);
+  await startUpdates(baseUrl, await macUpdatePlatform());
   const config = await waitForConfig();
-  const tray = startTray(config, status, dispatch);
+  const ui = startUi(config, status, dispatch);
   startJournalCleanup();
-  await startMacUpdates();
   const stopWakeMonitor = recovery.startMonitor();
   try {
     for (;;) {
       Object.assign(config, await waitForConfig());
       recovery.beginAttempt();
-      const notify = extensionNotifications(config, tray.extensions);
+      const notify = extensionNotifications(config, ui.extensions);
       status.state = "connecting";
-      tray.refresh();
+      ui.local();
       const wsUrl = `${config.url.replace(/^http/, "ws")}/api/device/connect`;
       const socket = openConnection(wsUrl, {
         Authorization: `Bearer ${config.token}`,
         "X-Hither-Protocol": String(helperProtocolVersion),
       });
       setShutdownConnection(socket);
-      const stopWatching = watchConfig(socket, { ...config }, tray.refresh);
+      const stopWatching = watchConfig(socket, { ...config }, ui.remote);
       let connectedAt = 0;
       try {
         await waitForOpen(socket);
         currentSocket = socket;
-        const policyReady = daemonConnected()
+        const policyReady = updateConnected()
           .then(async () => await reconcileOnConnect(config))
           .then(async () => await replayQueuedReplies(socket));
         socket.on("message", (frame) => {
           void policyReady
             .then(
               async () =>
-                await respond(socket, frame, notify, status, tray.refresh)
+                await respond(socket, frame, notify, status, ui.remote)
             )
             .catch((error: unknown) => {
               console.error("reply_failed", error);
             });
         });
         await holdConnection(socket, policyReady, () => {
-          void checkDaemonUpdate(config.url, true).catch((error: unknown) =>
-            console.error("daemon_update_failed", error)
-          );
           connectedAt = Date.now();
           if (status.state !== "update_required") {
             status.state = "connected";
           }
-          tray.refresh();
+          ui.remote();
           console.log(`Connected ${config.name} to ${config.url}`);
         });
       } catch (error) {
@@ -132,7 +129,7 @@ export async function run(): Promise<void> {
         socket.terminate();
         await closeMcpClients();
         status.state = "offline";
-        tray.refresh();
+        ui.local();
       }
       const delayMs = recovery.recordDisconnect(connectedAt);
       await recovery.waitForBackoff(delayMs);
@@ -209,7 +206,7 @@ async function respond(
   socket: WebSocket,
   frame: WebSocket.RawData,
   notify: ReturnType<typeof extensionNotifications>,
-  status: TrayStatus,
+  status: UiStatus,
   refresh: () => void
 ): Promise<void> {
   let call: Call;
@@ -267,6 +264,7 @@ async function reconcileOnConnect(
       ...listSessions().map((s) => s.authority),
       ...desktopUsers(),
       ...mcpUsers(),
+      ...browserUsers(),
     ]),
   ];
   if (!authorities.length) {
@@ -292,6 +290,11 @@ async function reconcileOnConnect(
       .filter((policy) => policy.permissions.mcp)
       .map((policy) => policy.authority)
   );
+  reconcileBrowser(
+    policies
+      .filter((policy) => policy.permissions.browser)
+      .map((policy) => policy.authority)
+  );
 }
 
 const revokeFrame = z.object({
@@ -307,7 +310,7 @@ const extendFrame = z.object({
 async function controlFrame(
   input: unknown,
   notify: ReturnType<typeof extensionNotifications>,
-  status: TrayStatus,
+  status: UiStatus,
   refresh: () => void
 ): Promise<boolean> {
   const type = z.object({ type: z.string() }).safeParse(input);
@@ -317,19 +320,10 @@ async function controlFrame(
   if (type.data.type === "helper.update_required") {
     status.state = "update_required";
     refresh();
-    if (process.platform === "darwin") {
-      if (!process.env.HITHER_APP_VERSION) {
-        console.error(
-          "helper_upgrade_required: Run the setup command again to install the signed Mac app. Curl-installed Mac helpers cannot update their ad-hoc signed bundle in place."
-        );
-        return true;
-      }
-      await checkMacUpdate().catch((error: unknown) =>
-        console.error("mac_update_failed", error)
-      );
-      return true;
-    }
-    await checkDaemonUpdate((await readConfig()).url, true);
+    // Mandatory: install as soon as the helper is idle.
+    void checkForUpdate(false).catch((error: unknown) =>
+      console.error("update_failed", error)
+    );
     return true;
   }
   if (type.data.type === "result.delivered") {
@@ -351,6 +345,7 @@ async function controlFrame(
   if (type.data.type === "sessions.revoke") {
     const frame = revokeFrame.parse(input);
     revokeSessions(frame.authority, frame.before);
+    revokeBrowser(frame.authority, frame.before);
     await Promise.all([
       closeMcpClients(frame.authority),
       releaseDesktop(frame.authority, frame.before),

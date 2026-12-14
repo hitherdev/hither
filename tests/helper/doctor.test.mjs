@@ -21,7 +21,7 @@ function healthyStatus(url = "https://hither.dev") {
     deviceId: "dev-1",
     name: "Workstation",
     protocolVersion: 6,
-    daemonSha256: null,
+    desktop: { controller: null, paused: false },
     lastUpdateCheck: null,
     updateStaged: false,
     appVersion: null,

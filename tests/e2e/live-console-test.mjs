@@ -11,7 +11,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
   Client,
@@ -19,7 +19,9 @@ import {
 } from "@modelcontextprotocol/client";
 
 import { Hither } from "../../dist/sdk/index.js";
+import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
+import { recordLocalApprovals } from "../support/local-approvals.mjs";
 
 const url = process.env.HITHER_TEST_URL;
 if (!url || !["localhost", "127.0.0.1"].includes(new URL(url).hostname)) {
@@ -58,14 +60,11 @@ async function localApproval(
   state,
   prompt,
   useSavedOrigin = false,
-  fullTerminal = "no"
+  fullTerminal = "no",
+  // Answers each sharing question by its text; none means share nothing.
+  share = () => false
 ) {
-  const command = [
-    process.execPath,
-    resolve("dist/public/hither-daemon.mjs"),
-    commandName,
-    code,
-  ]
+  const command = [helperExecutable, commandName, code]
     .map(shellQuote)
     .join(" ");
   const environment = {
@@ -84,18 +83,30 @@ async function localApproval(
   let answered = false;
   let answeredTerminal = false;
   let output = "";
+  let handled = 0;
+  const shared = [];
   pairing.stdout.on("data", (chunk) => {
     output += chunk;
-    if (!answered && output.includes(`${prompt} [y/N]`)) {
-      answered = true;
-      pairing.stdin.write("yes\n");
-    }
-    if (
-      !answeredTerminal &&
-      output.includes("reach local network addresses. [y/N]")
-    ) {
-      answeredTerminal = true;
-      pairing.stdin.write(`${fullTerminal}\n`);
+    const asked = output.split("[y/N]");
+    // Every question gets exactly one answer, in the order asked.
+    while (handled < asked.length - 1) {
+      const question = asked[handled].slice(-400);
+      handled++;
+      let reply = "no";
+      if (!answered && question.includes(prompt)) {
+        answered = true;
+        reply = "yes";
+      } else if (/without another visit here\?|Share /.test(question)) {
+        const line = question.trim().split("\n").at(-1).trim();
+        if (share(line)) {
+          shared.push(line);
+          reply = "yes";
+        }
+      } else if (question.includes("reach local network addresses.")) {
+        answeredTerminal = true;
+        reply = fullTerminal;
+      }
+      pairing.stdin.write(`${reply}\n`);
     }
   });
   const timer = setTimeout(() => pairing.kill(), 10_000);
@@ -103,9 +114,9 @@ async function localApproval(
   clearTimeout(timer);
   assert.equal(exit, 0, output);
   assert.ok(answered, `Approval prompt was not answered: ${output}`);
-  return { answeredTerminal, output };
+  return { answeredTerminal, output, shared };
 }
-async function enroll(index) {
+async function enroll(index, share) {
   const pending = await action("enrollment");
   const state = join(directory, `device-${index}`);
   await mkdir(state);
@@ -113,7 +124,10 @@ async function enroll(index) {
     "enroll",
     pending.code,
     state,
-    "Allow this account to manage agent access?"
+    "Allow this account to manage agent access?",
+    false,
+    "no",
+    share
   );
   return await startDaemon(state);
 }
@@ -175,14 +189,10 @@ async function startDaemon(state) {
   const config = JSON.parse(
     await readFile(join(state, "device.json"), "utf-8")
   );
-  const daemon = spawn(
-    process.execPath,
-    ["dist/public/hither-daemon.mjs", "run"],
-    {
-      env: { ...process.env, HITHER_STATE_DIR: state },
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
+  const daemon = spawn(helperExecutable, ["run"], {
+    env: { ...process.env, HITHER_STATE_DIR: state },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   children.push(daemon);
   await waitForOutput(daemon, /Connected /);
   return { id: config.deviceId, state };
@@ -240,7 +250,51 @@ try {
   assert.match(installer.headers.get("content-disposition"), /attachment/);
   assert.doesNotMatch(await installer.text(), /HITHER_URL=/);
   const first = await existingGuest(1);
-  const second = await enroll(2);
+  // The person at the second machine lets this account give other agents
+  // Files read, and nothing else.
+  const second = await enroll(2, (question) =>
+    /without another visit here|read anywhere/.test(question)
+  );
+  const sharedFile = join(directory, "remote-shared.txt");
+  await writeFile(sharedFile, "shared without a visit");
+  const remoteAgent = await oauthAgent(
+    url,
+    cookie,
+    "Remote Muse",
+    null,
+    (html) => ({
+      [`machine:${second.id}`]: "on",
+      [`revision:${second.id}`]: new RegExp(
+        `name="revision:${second.id}" value="(\\d+)"`
+      ).exec(html)[1],
+      [`read:${second.id}`]: "all",
+    })
+  );
+  const remoteMachine = await new Hither({
+    url,
+    token: remoteAgent.token,
+  }).device(second.id);
+  assert.equal(
+    (await remoteMachine.read(sharedFile)).content,
+    "shared without a visit",
+    "The Connect screen connects a new agent with no visit to the machine"
+  );
+  await assert.rejects(
+    async () => remoteMachine.write(join(directory, "remote.txt"), "no"),
+    /device_operation_not_allowed/
+  );
+  assert.match(
+    execFileSync(helperExecutable, ["sharing", "stop"], {
+      env: { ...process.env, HITHER_STATE_DIR: second.state },
+      encoding: "utf-8",
+    }),
+    /Remote approvals stopped/
+  );
+  await assert.rejects(
+    async () => remoteMachine.read(sharedFile),
+    /permission_required/,
+    "Stopping at the machine ends what the account connected remotely"
+  );
   const initialDashboard = await api("/dashboard?pane=devices");
   assert.ok(
     (await initialDashboard.text()).includes(first.id),
@@ -384,6 +438,33 @@ try {
       device.state,
       "Allow this connection?"
     );
+    // Access past the request is approved at the machine, as its window does,
+    // for whole scopes; the dashboard then narrows them to chosen folders.
+    // It could not add folders to a machine-approved "selected folders" grant.
+    const scope = (value) => (value === "selected" ? "all" : value);
+    const machineToken = JSON.parse(
+      await readFile(join(device.state, "device.json"), "utf-8")
+    ).token;
+    const machine = { Authorization: `Bearer ${machineToken}` };
+    const approved = (
+      await (await api("/api/device/connections", {}, 200, machine)).json()
+    ).connections.find((c) => c.grantId === pending.connectionId).permissions;
+    await api(
+      "/api/device/connections/permissions",
+      {
+        grantId: pending.connectionId,
+        permissions: {
+          ...settings.permissions,
+          read: scope(settings.permissions.read),
+          write: scope(settings.permissions.write),
+        },
+        expectedPermissions: approved,
+      },
+      200,
+      machine
+    );
+    // The helper's own record follows, as its approval window writes it.
+    await recordLocalApprovals(url, machineToken, device.state);
     await action("permissions", { grantId: pending.connectionId, ...settings });
     return { grantId: pending.connectionId };
   }
@@ -445,7 +526,29 @@ try {
     200,
     { Authorization: `Bearer ${firstConfig.token}` }
   );
+  await recordLocalApprovals(url, firstConfig.token, first.state);
 
+  const widened = await api(
+    "/api/console/permissions",
+    {
+      grantId: grant.grantId,
+      ...permissions,
+      permissions: { ...permissions.permissions, desktop: true },
+    },
+    403
+  );
+  assert.equal((await widened.json()).error, "local_approval_required");
+  const afterAccountEdit = await (
+    await api("/api/device/connections", {}, 200, {
+      Authorization: `Bearer ${firstConfig.token}`,
+    })
+  ).json();
+  assert.equal(
+    afterAccountEdit.connections.find((c) => c.grantId === grant.grantId)
+      .permissions.desktop,
+    false,
+    "the dashboard cannot widen past what the machine approved"
+  );
   await approve(other, first, permissions);
   const connectionPage = await api(
     `/dashboard?pane=agents&item=${grant.grantId}`
@@ -489,6 +592,111 @@ try {
       .toSorted((a, b) => a.localeCompare(b)),
     [first.id, second.id].toSorted((a, b) => a.localeCompare(b)),
     "Only enrolled computers are managed by the account"
+  );
+  // A setup link from an agent the account signed in offers, beside the
+  // approval, to let that account connect its other agents later: only up to
+  // what was just approved, never for a temporary link, and changeable or
+  // stoppable at the machine.
+  const linked = await oauthAgent(url, cookie, "Linked");
+  const setupView = async (agent, request) => {
+    const created = await (
+      await api("/api/connect/request", request, 201, {
+        Authorization: `Bearer ${agent.token}`,
+      })
+    ).json();
+    return await (
+      await api("/api/connect/view", {}, 200, {
+        Authorization: `Bearer ${new URLSearchParams(new URL(created.setupUrl).hash.slice(1)).get("key")}`,
+      })
+    ).json();
+  };
+  const linkedState = join(directory, "device-linked");
+  await mkdir(linkedState);
+  const linkedPairing = await localApproval(
+    "pair",
+    (await setupView(linked, { permissions: ["read"] })).code,
+    linkedState,
+    "Allow this connection?",
+    false,
+    "no",
+    () => true
+  );
+  assert.equal(linkedPairing.shared.length, 2, linkedPairing.output);
+  assert.match(linkedPairing.shared[0], /connect its other agents/);
+  assert.match(linkedPairing.shared[1], /read anywhere/);
+  assert.doesNotMatch(
+    linkedPairing.output,
+    /change anywhere|Share Terminal|Share the Hither browser|Share desktop/,
+    "Nothing beyond the approved grant is offered"
+  );
+  assert.match(linkedPairing.output, /hither sharing/);
+  const linkedMachine = await startDaemon(linkedState);
+  const linkedDevice = (await snapshot()).devices.find(
+    (d) => d.id === linkedMachine.id
+  );
+  assert.equal(linkedDevice.owned, true);
+  assert.deepEqual(linkedDevice.sharing.permissions, {
+    read: "all",
+    write: "off",
+    terminal: "off",
+    browser: false,
+    desktop: false,
+    mcp: false,
+  });
+  const helperSays = (...args) =>
+    execFileSync(helperExecutable, args, {
+      env: { ...process.env, HITHER_STATE_DIR: linkedState },
+      encoding: "utf-8",
+    });
+  assert.match(helperSays("sharing", "show"), /Files: read/);
+  const linkedFile = join(directory, "linked.txt");
+  await writeFile(linkedFile, "linked without a visit");
+  const linkedRemote = await oauthAgent(
+    url,
+    cookie,
+    "Linked friend",
+    null,
+    (html) => ({
+      [`machine:${linkedMachine.id}`]: "on",
+      [`revision:${linkedMachine.id}`]: new RegExp(
+        `name="revision:${linkedMachine.id}" value="(\\d+)"`
+      ).exec(html)[1],
+      [`read:${linkedMachine.id}`]: "all",
+    })
+  );
+  const linkedClient = await new Hither({
+    url,
+    token: linkedRemote.token,
+  }).device(linkedMachine.id);
+  assert.equal(
+    (await linkedClient.read(linkedFile)).content,
+    "linked without a visit"
+  );
+  assert.match(helperSays("sharing", "stop"), /Remote approvals stopped/);
+  await assert.rejects(async () => linkedClient.read(linkedFile));
+  const temporaryState = join(directory, "device-temporary");
+  await mkdir(temporaryState);
+  const temporaryPairing = await localApproval(
+    "pair",
+    (await setupView(linked, { temporary: true })).code,
+    temporaryState,
+    "Allow this connection?",
+    false,
+    "no",
+    () => true
+  );
+  assert.deepEqual(
+    temporaryPairing.shared,
+    [],
+    "A temporary link never offers sharing"
+  );
+  const temporaryId = JSON.parse(
+    await readFile(join(temporaryState, "device.json"), "utf-8")
+  ).deviceId;
+  assert.equal(
+    (await snapshot()).devices.find((d) => d.id === temporaryId)?.owned ??
+      false,
+    false
   );
   await approve(token, second, {
     permissions: {

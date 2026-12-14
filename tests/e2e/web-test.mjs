@@ -119,7 +119,7 @@ try {
     export const requester = (name) => renderToStaticMarkup(React.createElement(RequesterName,{name}));
     export { architectureHint };
     export const renderChoice = (release,arch) => renderToStaticMarkup(React.createElement(MacDownloadChoice,{release,arch,setArch:()=>{}}));
-    export const setup = () => renderToStaticMarkup(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(InstallCommand,{command:'curl fixture | bash',windowsCommand:'irm fixture',setupCode:'C-ABCDEF123456'})));
+    export const setup = (setupCode='C-ABCDEF123456') => renderToStaticMarkup(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(InstallCommand,{command:'curl fixture | bash',windowsCommand:'irm fixture',setupCode,accountManagement:setupCode.startsWith('E-')})));
   `,
         resolve(".")
       ),
@@ -157,18 +157,31 @@ try {
     setup().includes('href="hither://connect?code=C-ABCDEF123456"'),
     "setup opens Hither with its code"
   );
+  assert.ok(
+    setup("E-123456ABCDEF").includes(
+      'href="hither://connect?code=E-123456ABCDEF"'
+    ),
+    "account enrollment opens Hither with its E- code"
+  );
   const mac = {
     version: "0.2.0",
     origin,
-    architectures: {
-      arm64: { size: 7, sha256: "a".repeat(64) },
-      x64: { size: 7, sha256: "b".repeat(64) },
+    targets: {
+      "darwin-arm64": {
+        file: "Hither-mac-arm64.zip",
+        size: 7,
+        sha256: "a".repeat(64),
+      },
+      "darwin-x64": {
+        file: "Hither-mac-x64.zip",
+        size: 7,
+        sha256: "b".repeat(64),
+      },
     },
   };
-  const checksums = await fetch(`${origin}/checksums.json`);
   assert.equal(
-    (await checksums.json()).mac,
-    undefined,
+    (await fetch(`${origin}/downloads/latest.json`)).status,
+    404,
     "no release bucket means no published download"
   );
   assert.equal(
@@ -179,7 +192,7 @@ try {
   for (const arch of ["arm64", "x64"]) {
     assert.match(
       renderChoice(mac, arch),
-      new RegExp(`/downloads/mac/0.2.0/Hither-mac-${arch}\\.zip`),
+      new RegExp(`/downloads/0.2.0/Hither-mac-${arch}\\.zip`),
       "selector links to selected processor archive"
     );
   }
@@ -754,6 +767,7 @@ try {
   await testShellControlsBrowser({
     origin,
     setupUrl: accountSetup.setupUrl,
+    setupCode: accountRequestView.setupCode,
     state,
   });
   for (const name of ["install.sh", "install.ps1"]) {

@@ -22,15 +22,16 @@ const labels = {
 /** true or false is the person's answer; null means nobody answered. */
 export type Answer = boolean | null;
 
-const macScript = `on run argv
-  set kind to item 1 of argv
+export const macScript = `on run argv
+  set dialogKind to item 1 of argv
   set message to item 2 of argv
+  activate
   try
-    if kind is "notice" then
+    if dialogKind is "notice" then
       display dialog message with title "Hither" buttons {"OK"} default button "OK" giving up after 300
       return ""
     end if
-    if kind is "code" then
+    if dialogKind is "code" then
       set answer to display dialog message with title "Hither" default answer "" buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel" giving up after 300
       if gave up of answer then return ""
       return "code:" & text returned of answer
@@ -102,6 +103,12 @@ export function dialogAvailable(): boolean {
   );
 }
 
+// Let the AppKit launcher report a broken setup dialog even if osascript
+// itself is unavailable. A real Cancel is handled in the script above.
+export class SetupDialogError extends Error {
+  override name = "SetupDialogError";
+}
+
 async function scriptDialog(kind: Kind, text: string): Promise<string> {
   try {
     if (platform() === "darwin") {
@@ -121,6 +128,9 @@ async function scriptDialog(kind: Kind, text: string): Promise<string> {
     child.child.stdin?.end(JSON.stringify({ kind, text }));
     return (await child).stdout.trim();
   } catch {
+    if (platform() === "darwin" && kind === "code") {
+      throw new SetupDialogError("Could not open the Hither setup dialog.");
+    }
     return "";
   }
 }

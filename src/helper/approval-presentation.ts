@@ -13,6 +13,10 @@ const enrollment = z.object({
   requestedAccess: access,
 });
 
+export function enrollmentRequest(value: unknown): string {
+  return enrollment.parse(value).requestedAccess;
+}
+
 export function pairingPresentation(
   value: unknown,
   computer = hostname()
@@ -33,9 +37,9 @@ export function enrollmentPresentation(
   const pending = enrollment.parse(value);
   return [
     `Account: ${consentLabel(pending.accountEmail)}`,
-    `Computer: ${consentLabel(computer)}`,
+    `Machine: ${consentLabel(computer)}`,
     pending.requestedAccess,
-    "Account management lasts until revoked. Existing grants keep their permissions and expiry.",
+    "Account management lasts until revoked. Existing agents keep their access and expiry. The account can reduce access from its dashboard. More access requires approval here.",
   ].join("\n");
 }
 export async function approvePresentation(

@@ -40,7 +40,10 @@ export function agentFixture(fixture, origin = "https://fixture.test") {
   async function account(
     name = "Account agent",
     accountId = randomUUID(),
-    requestedClientId = null
+    requestedClientId = null,
+    // Answers the Connect screen: receives its data and a submit function
+    // taking extra form fields, and returns the accepted response.
+    consent = async (_page, submit) => await submit({})
   ) {
     db.prepare(
       "INSERT OR IGNORE INTO auth_user(id,name,email,createdAt,updatedAt) VALUES(?,?,?,?,?)"
@@ -103,12 +106,19 @@ export function agentFixture(fixture, origin = "https://fixture.test") {
     if (location.origin === origin) {
       const page = await oauth(location.pathname + location.search);
       assert.equal(page.status, 200);
-      const id = (await page.json()).requestId;
-      const approved = await oauth("/oauth/authorize", {
-        method: "POST",
-        headers: { Origin: origin, Cookie: `${cookie}; hither_oauth=${id}` },
-        body: new URLSearchParams({ request_id: id, decision: "allow" }),
-      });
+      const data = await page.json();
+      const id = data.requestId;
+      const submit = async (fields) =>
+        await oauth("/oauth/authorize", {
+          method: "POST",
+          headers: { Origin: origin, Cookie: `${cookie}; hither_oauth=${id}` },
+          body: new URLSearchParams({
+            request_id: id,
+            decision: "allow",
+            ...fields,
+          }),
+        });
+      const approved = await consent(data, submit);
       assert.equal(approved.status, 303, await approved.clone().text());
       location = new URL(approved.headers.get("Location"));
     }

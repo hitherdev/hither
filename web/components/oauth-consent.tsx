@@ -1,6 +1,7 @@
 import { KeyRound, Timer, TriangleAlert } from "lucide-react";
 
 import type { OAuthConsent } from "../../src/server/oauth/consent";
+import { consentLabel } from "../../src/shared/consent-label";
 import { RequesterName } from "./requester-name";
 import { Button } from "./ui/button";
 
@@ -80,13 +81,135 @@ function SignedInChoice({
         This links the app to your account. You can remove it from your
         dashboard at any time.
       </p>
+      {data.machines.length > 0 && <MachineChoices data={data} />}
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="lg" name="decision" value="allow" data-arm>
+        <Button
+          type="submit"
+          size="lg"
+          name="decision"
+          value="allow"
+          data-arm
+          data-connect-label={consentLabel(data.clientName)}
+        >
           Connect <RequesterName name={data.clientName} />
         </Button>
         <CancelButton variant="outline" />
       </div>
     </>
+  );
+}
+
+const terminalLabels = {
+  sandboxed: "Terminal, inside the sandbox",
+  full: "Terminal, with full access",
+} as const;
+
+/**
+ * Machines this account may give the app, each within the limit set on that
+ * machine. Nothing is checked until the person checks it, and each kind of
+ * access can be kept or reduced, never raised.
+ */
+function MachineChoices({ data }: { data: OAuthConsent }) {
+  return (
+    <fieldset className="mb-5 grid gap-3">
+      <legend className="mb-2 text-[0.875rem] font-semibold">
+        Also give it your machines
+      </legend>
+      {data.machines.map((machine) => {
+        const id = machine.deviceId;
+        const max = machine.permissions;
+        if (machine.connected) {
+          return (
+            <div key={id} className={`${option} text-[0.875rem]`}>
+              <strong>{consentLabel(machine.name)}</strong>
+              <p className={optionText}>
+                Already connected. Its access stays as it is; change it from
+                your dashboard.
+              </p>
+            </div>
+          );
+        }
+        const box = (name: string, label: string, value = "on") => (
+          <label key={name} className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              name={`${name}:${id}`}
+              value={value}
+              defaultChecked
+            />
+            {label}
+          </label>
+        );
+        return (
+          <div key={id} className={option}>
+            <input
+              type="hidden"
+              name={`revision:${id}`}
+              value={machine.revision}
+            />
+            <label className={optionTitle}>
+              <input
+                type="checkbox"
+                name={`machine:${id}`}
+                data-machine={consentLabel(machine.name)}
+              />
+              {consentLabel(machine.name)}
+              {!machine.online && (
+                <span className="text-muted-foreground font-normal">
+                  · offline
+                </span>
+              )}
+            </label>
+            <div className="mt-2.5 ml-6 grid gap-1.5 text-[0.875rem]">
+              {max.read !== "off" && box("read", "Read files", max.read)}
+              {max.write !== "off" && box("write", "Change files", max.write)}
+              {max.terminal !== "off" && (
+                <label className="flex items-center gap-2">
+                  <select name={`terminal:${id}`} defaultValue={max.terminal}>
+                    <option value="off">No Terminal</option>
+                    {(["sandboxed", "full"] as const)
+                      .filter(
+                        (level) =>
+                          level === "sandboxed" || max.terminal === "full"
+                      )
+                      .map((level) => (
+                        <option key={level} value={level}>
+                          {terminalLabels[level]}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+              {max.browser && box("browser", "Hither browser")}
+              {max.desktop && box("desktop", "Desktop control")}
+              {max.mcp && machine.mcpServers.length > 0 && (
+                <>
+                  {box("mcp", "MCP servers:")}
+                  <div className="ml-6 grid gap-1.5">
+                    {machine.mcpServers.map((server) => (
+                      <label
+                        key={server.id}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="checkbox"
+                          name={`server:${id}:${server.id}`}
+                          defaultChecked
+                        />
+                        {consentLabel(server.name)}
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+            <p className={`${optionText} ml-6`}>
+              Set on the machine. Anything more needs approval there.
+            </p>
+          </div>
+        );
+      })}
+    </fieldset>
   );
 }
 
@@ -177,8 +300,9 @@ export function OAuthConsentPage({ data }: { data: OAuthConsent }) {
         Connect <RequesterName name={data.clientName} />
       </h1>
       <p className="text-muted-foreground mt-2 text-[0.9375rem]">
-        Sign this app into Hither. Signing in gives it no new computer access.
-        Any computer you already approved for this app stays approved.
+        Sign this app into Hither. Signing in gives it no machine access unless
+        you check a machine below. Any machine you already approved for this app
+        stays approved.
       </p>
       <ClientFacts data={data} />
       <form method="post" action="/oauth/authorize">

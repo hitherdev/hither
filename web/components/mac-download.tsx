@@ -1,8 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { archivePath, macRelease } from "../../src/shared/mac-release";
-import type { MacRelease } from "../../src/shared/mac-release";
+import {
+  downloadPath,
+  latestPath,
+  releaseManifest,
+  signedManifest,
+} from "../../src/shared/release";
+import type { ReleaseManifest } from "../../src/shared/release";
 import { finePrint } from "./site-chrome";
 import { Button } from "./ui/button";
 import {
@@ -31,14 +36,21 @@ export async function architectureHint(browser: {
   }
   return "";
 }
-async function loadMacRelease(): Promise<MacRelease | null> {
-  const response = await fetch("/checksums.json", { cache: "no-store" });
+// A link only: the app checks the signature of every update it installs.
+async function loadMacRelease(): Promise<ReleaseManifest | null> {
+  const response = await fetch(latestPath, { cache: "no-store" });
   if (!response.ok) {
     return null;
   }
-  const json: unknown = await response.json();
-  const parsed = macRelease.safeParse((json as { mac?: unknown }).mac);
-  return parsed.success ? parsed.data : null;
+  const signed = signedManifest.safeParse(await response.json());
+  if (!signed.success) {
+    return null;
+  }
+  const parsed = releaseManifest.safeParse(JSON.parse(signed.data.manifest));
+  return parsed.success &&
+    (parsed.data.targets["darwin-arm64"] || parsed.data.targets["darwin-x64"])
+    ? parsed.data
+    : null;
 }
 
 export function MacDownload() {
@@ -72,7 +84,7 @@ export function MacDownloadChoice({
   arch,
   setArch,
 }: {
-  release: MacRelease | null;
+  release: ReleaseManifest | null;
   arch: "arm64" | "x64" | "";
   setArch: (arch: "arm64" | "x64" | "") => void;
 }) {
@@ -80,6 +92,7 @@ export function MacDownloadChoice({
   if (!release) {
     return null;
   }
+  const archive = arch ? release.targets[`darwin-${arch}`] : undefined;
   return (
     <div className="my-5 grid justify-items-start gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -100,9 +113,9 @@ export function MacDownloadChoice({
           </SelectContent>
         </Select>
       </div>
-      {arch ? (
+      {archive ? (
         <Button asChild size="lg">
-          <a href={archivePath(release.version, arch)} download>
+          <a href={downloadPath(release.version, archive.file)} download>
             Download Hither for Mac
           </a>
         </Button>

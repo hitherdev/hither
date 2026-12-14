@@ -13,9 +13,11 @@ Add `https://hither.dev/mcp` to your app as an MCP server. Coding agents can usu
 1. Ask your agent: "Connect my machine with Hither."
 2. Open the link it gives you on the machine it should use. Chatting from your phone? It can email you the link.
 3. Choose what the agent can use: Files, Terminal, Browser (beta), Desktop (beta) or MCP servers.
-4. Run the setup command the page shows, and approve in the terminal.
+4. Run the setup command the page shows. Review the request in the helper window and approve only the access you want to give. Over SSH or without a desktop, use the terminal prompts.
 
-The command installs the helper, a menu bar or tray icon, and a private runtime if the machine doesn't already have one. If Hither is already installed, `hither pair CODE` with the code from the page skips the install.
+The command installs the helper with its window and menu bar or tray icon. It needs no Node or other runtime. If Hither is already installed, `hither pair CODE` with the code from the page skips the install.
+
+On a Linux desktop using X11, the window, tray and desktop Stop control need `libxkbcommon-x11-0` and `libxcb-xkb1` (on Debian and Ubuntu: `sudo apt install libxkbcommon-x11-0 libxcb-xkb1`). Without them the helper still runs, but desktop control stays off because Hither can't show its Stop control.
 
 The page tells you when you're connected. Agents name themselves, so approve only a request you just asked for. [What you're approving](security.md).
 
@@ -36,7 +38,9 @@ You can also keep a connection from the Hither icon in your menu bar or tray, or
 
 ## Manage access
 
-The [dashboard](https://hither.dev/dashboard?pane=devices) shows every machine and agent on your account. Choose **Add a computer** to bring one in.
+The [dashboard](https://hither.dev/dashboard?pane=devices) shows every machine and agent on your account. Choose **Add a computer** to bring one in. The dashboard can lower an agent's access, or restore it up to what you approved on the machine; anything more is approved on the machine.
+
+When you add a computer, or approve a setup link from an agent signed in to your account (never a guest or temporary link), the machine also asks what your account may give other agents without another visit. From a setup link it offers no more than the access you just approved. Say yes only to what you'd share. When an app you sign in to with that account asks for Hither, its Connect screen then lists that machine; check it and choose the same or less. If the app already signed in to Hither, choose **Choose machines at next sign-in** for it in the dashboard, then reconnect it to see the Connect screen again; its current access stays. To see, lower or stop this later, run `hither sharing`, `hither sharing change` or `hither sharing stop` on the machine. Stopping ends every connection made this way; agents you approved on the machine keep theirs.
 
 ## Stop access
 

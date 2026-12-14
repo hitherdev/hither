@@ -94,7 +94,7 @@ const descriptions: Record<string, string> = {
     "Use MCP servers already configured on the computer (Claude, Codex, Cursor, Windsurf). `servers` lists them, `tools` lists one server's tools, `call` runs one. Request `mcp` in devices `connect`; the person approves it on the computer, for lasting connections only.",
   jobs: "Work that waits for later. `queue` runs a tool action when the computer is next online (`waitUntil` deadline: default 30 minutes, max 12 hours). `wait` blocks once for a result; don't poll `status`. `list` shows recent jobs. `resolve` settles an `outcome_unknown` requestId without re-running it. `history` lists recent operations. Never retry outcome_unknown.",
   browser:
-    "`navigate` takes a `url` or `direction`. `snapshot` lists elements with refs for `click`, `fill` and `screenshot`. `profiles` lists imported sign-ins; pass `profile` to use one, or omit it for the default. `call` runs any browser tool by `name` and `arguments`; tools/list and tools/describe {name} discover them.",
+    "`navigate` takes a `url` or `direction`. `snapshot` lists refs for `click`, `fill` and `screenshot`. `profiles` lists sign-ins; pass `profile` or omit it for the default. `release` frees it. `call` runs any browser tool by `name` and `arguments`; tools/list and tools/describe {name} discover them.",
 };
 const shared = {
   // The devices description says one computer is picked automatically.

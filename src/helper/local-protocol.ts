@@ -2,9 +2,11 @@ import { z } from "zod";
 
 import { extensionList } from "../shared/extensions";
 import { callHandle } from "../shared/handle";
-import { permissionsSchema } from "../shared/permissions";
+import { folderRulesSchema, permissionsSchema } from "../shared/permissions";
+import { sharingSchema } from "../shared/sharing";
 
 export interface LocalMenuItem {
+  icon?: string;
   id?: string;
   title?: string;
   enabled?: boolean;
@@ -14,6 +16,7 @@ export interface LocalMenuItem {
 }
 const menuItem: z.ZodType<LocalMenuItem> = z.lazy(() =>
   z.object({
+    icon: z.string().optional(),
     id: z.string().optional(),
     title: z.string().optional(),
     enabled: z.boolean().optional(),
@@ -22,6 +25,13 @@ const menuItem: z.ZodType<LocalMenuItem> = z.lazy(() =>
     items: z.array(menuItem).optional(),
   })
 );
+export const permissionRow = z.enum([
+  "files",
+  "terminal",
+  "browser",
+  "mcp",
+  "desktop",
+]);
 export const privacyPermissionSchema = z.enum([
   "accessibility",
   "screen_recording",
@@ -77,16 +87,53 @@ export const localOperations = {
           agentName: z.string(),
           permissions: permissionsSchema,
           expiresAt: z.number().nullable(),
+          mcpServers: z.array(z.string()).nullable(),
+          /** Its folder rules as paths; approving here keeps exactly these. */
+          folders: folderRulesSchema,
+          /** The account that connected it from its Connect screen, or null when approved here. */
+          grantedBy: z.string().nullable(),
         })
       ),
       notifyAgents: z.boolean(),
+      /** The account that manages this machine, as the Worker knows it. */
+      account: z
+        .object({
+          id: z.string(),
+          email: z.string(),
+          revision: z.number(),
+          sharing: z.boolean(),
+        })
+        .nullable(),
     }),
   },
-  "connections.permissions": {
-    input: z.strictObject({
-      grantId: z.uuid(),
-      permissions: permissionsSchema,
+  "sharing.status": {
+    input: empty,
+    output: z.object({
+      /** This helper's own record, which every remote grant is checked against. */
+      sharing: sharingSchema.nullable(),
+      /** Shared MCP servers changed since sharing, paused until shared again. */
+      changed: z.array(z.string()),
+      /** The account the Worker mirrors, or null when it cannot be reached. */
+      account: z
+        .object({ id: z.string(), email: z.string(), revision: z.number() })
+        .nullable(),
+      /** Whether the Worker's copy matches this helper's revision. */
+      synced: z.boolean(),
     }),
+  },
+  /** Asks at the machine, item by item; only that answer can raise the limit. */
+  "sharing.change": { input: empty, output: accepted },
+  "sharing.stop": { input: empty, output: accepted },
+  "connections.permissions": {
+    input: z.union([
+      z.strictObject({ grantId: z.uuid(), permissions: permissionsSchema }),
+      // One row, applied to the permissions read in the same request.
+      z.strictObject({
+        grantId: z.uuid(),
+        row: permissionRow,
+        enabled: z.boolean(),
+      }),
+    ]),
     output: z.object({ permissions: permissionsSchema }),
   },
   "connections.revoke": {
@@ -114,10 +161,13 @@ export const localOperations = {
       deviceId: z.string().nullable(),
       name: z.string(),
       protocolVersion: z.int(),
-      daemonSha256: z.string().nullable(),
       lastUpdateCheck: z.unknown(),
       updateStaged: z.boolean(),
       appVersion: z.string().nullable(),
+      desktop: z.object({
+        controller: z.string().nullable(),
+        paused: z.boolean(),
+      }),
     }),
   },
   "setup.connect": {
@@ -141,6 +191,28 @@ export const localOperations = {
   "browser.click": {
     input: z.strictObject({ id: z.string().startsWith("browser:").max(8192) }),
     output: accepted,
+  },
+  /** The person's controls: open it, take it over from agents, or hand it back. */
+  "browser.control": {
+    input: z.strictObject({ action: z.enum(["open", "takeover", "return"]) }),
+    output: accepted,
+  },
+  /** Which profile agents use when a call names none. */
+  "browser.use": {
+    input: z.strictObject({ profile: z.union([z.literal("blank"), z.uuid()]) }),
+    output: accepted,
+  },
+  "browser.status": {
+    input: empty,
+    output: z.object({
+      selected: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+      missing: z.boolean(),
+      controller: z.string().nullable(),
+      heldByPerson: z.boolean(),
+      otherProfileHeld: z.boolean(),
+      running: z.boolean(),
+      visible: z.boolean(),
+    }),
   },
   "browser.list": {
     input: empty,
@@ -179,12 +251,53 @@ export const localOperations = {
     }),
     output: accepted,
   },
+  "mcp.list": {
+    input: empty,
+    output: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        sources: z.array(z.string()),
+        disabledIn: z.array(z.string()),
+        transport: z.enum(["stdio", "http"]).nullable(),
+        scope: z.enum(["user", "project"]),
+        state: z.enum([
+          "ready",
+          "off",
+          "disabled_in_source",
+          "needs_selection",
+          "reconfirm",
+          "missing_command",
+          "unsupported",
+          "malformed",
+          "project_scoped",
+        ]),
+        endpoint: z.string().optional(),
+      })
+    ),
+  },
+  "mcp.set": {
+    input: z.strictObject({
+      server: z.string().min(1).max(200),
+      enabled: z.boolean(),
+      // The CLI confirms in its own terminal before sending this.
+      confirmed: z.literal(true).optional(),
+    }),
+    output: accepted,
+  },
+  "mcp.forget": {
+    input: z.strictObject({ server: z.string().min(1).max(200) }),
+    output: accepted,
+  },
   "update.check": {
     input: empty,
     output: z.enum(["current", "ready", "busy", "scheduled"]),
   },
   "update.restart": { input: empty, output: accepted },
   "connection.reconnect": { input: empty, output: accepted },
+  "ui.open": { input: empty, output: accepted },
+  "desktop.stop": { input: empty, output: accepted },
+  "desktop.resume": { input: empty, output: accepted },
 } as const;
 export type LocalOperation = keyof typeof localOperations;
 export type LocalInput<K extends LocalOperation> = z.infer<

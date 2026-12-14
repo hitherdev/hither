@@ -1,55 +1,44 @@
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path $PSScriptRoot '../../public/install.ps1'
 $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-$systemNode = (Get-Command node -CommandType Application | Select-Object -First 1).Source
-$realNode = Join-Path $temporary 'system-node/node.exe'
 $savedEnvironment = @{}
-foreach ($name in @('LOCALAPPDATA', 'HITHER_STATE_DIR', 'HITHER_URL', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_ARCHITEW6432', 'HITHER_RUNTIME_DIR')) {
+foreach ($name in @('LOCALAPPDATA', 'HITHER_STATE_DIR', 'HITHER_URL', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_ARCHITEW6432')) {
   $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
-$global:HitherInstallerTest = @{ Downloads = 0; Tamper = $false; MissingNode = $true; OldNode = $null; Archive = $null }
-function Get-Command {
-  param($Name, $CommandType, $ErrorAction)
-  if ($Name -eq 'node' -and $global:HitherInstallerTest.OldNode) { return @{ Source = $global:HitherInstallerTest.OldNode } }
-  if ($Name -eq 'node' -and $global:HitherInstallerTest.MissingNode) { return $null }
-  if ($Name -eq 'node') { return @{ Source = $realNode } }
-  Microsoft.PowerShell.Core\Get-Command $Name -CommandType Application -ErrorAction $ErrorAction | Select-Object -First 1
+$global:HitherInstallerTest = @{ Downloads = 0; Tamper = $false; Archive = $null; Hash = $null }
+function Invoke-RestMethod {
+  param($Uri, [switch]$UseBasicParsing)
+  if ($Uri -match '/downloads/latest\.json$') {
+    $manifest = @{ version = '1.0.0'; origin = 'https://installer.fixture.test'; targets = @{ 'win32-x64' = @{ file = 'hither-win32-x64.tar.gz'; sha256 = $global:HitherInstallerTest.Hash; size = 1 } } } | ConvertTo-Json -Depth 5 -Compress
+    return [pscustomobject]@{ manifest = $manifest; signature = 'AA==' }
+  }
+  Get-Content $installer -Raw
 }
 function Invoke-WebRequest {
   param($Uri, $OutFile, [switch]$UseBasicParsing)
-  if ($Uri -match '/node-v26.13.0-win-x64.zip$') {
-    $global:HitherInstallerTest.Downloads++
-    Copy-Item $global:HitherInstallerTest.Archive $OutFile
-  } elseif ($Uri -match '/SHASUMS256.txt$') {
-    $hash = if ($global:HitherInstallerTest.Tamper) { '0' * 64 } else { (Get-FileHash $global:HitherInstallerTest.Archive -Algorithm SHA256).Hash.ToLowerInvariant() }
-    Set-Content $OutFile "$hash  node-v26.13.0-win-x64.zip"
-  } elseif ($Uri -match '/hither-daemon.mjs$') {
-    Set-Content $OutFile @'
-import { appendFileSync } from 'node:fs';
-import { join } from 'node:path';
-if (process.argv[3] === 'prepare') { console.log(process.execPath); process.exit(0); }
-appendFileSync(join(process.env.HITHER_STATE_DIR, 'calls.jsonl'), JSON.stringify(process.argv.slice(2)) + '\n');
-'@
-  } elseif ($Uri -match '/checksums.json$') {
-    $daemon = Join-Path $global:HitherInstallerTest.InstallDir 'hither-daemon.mjs.tmp'
-    $hash = (Get-FileHash $daemon -Algorithm SHA256).Hash.ToLowerInvariant()
-    Set-Content $OutFile ('{"daemonSha256":"' + $hash + '"}')
-  } else { throw "Unexpected download: $Uri" }
+  if ($Uri -notmatch '/downloads/1\.0\.0/hither-win32-x64\.tar\.gz$') { throw "Unexpected download: $Uri" }
+  $global:HitherInstallerTest.Downloads++
+  Copy-Item $global:HitherInstallerTest.Archive $OutFile
+  if ($global:HitherInstallerTest.Tamper) { Add-Content $OutFile 'tampered' }
 }
 try {
   New-Item -ItemType Directory -Path $temporary | Out-Null
-  New-Item -ItemType Directory -Force -Path (Join-Path $temporary 'system-node/node_modules/npm/bin') | Out-Null
-  [System.IO.File]::WriteAllBytes($realNode, [System.IO.File]::ReadAllBytes($systemNode))
-  Set-Content (Join-Path $temporary 'system-node/node_modules/npm/bin/npx-cli.js') '// fixture'
-  if ($env:OS -ne 'Windows_NT') { & chmod +x $realNode }
-  $fixture = Join-Path $temporary 'node-v26.13.0-win-x64'
-  New-Item -ItemType Directory -Path $fixture | Out-Null
-  [System.IO.File]::WriteAllBytes((Join-Path $fixture 'node.exe'), [System.IO.File]::ReadAllBytes($realNode))
-  if ($env:OS -ne 'Windows_NT') { & chmod +x (Join-Path $fixture 'node.exe') }
-  New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'node_modules/npm/bin') | Out-Null
-  Set-Content (Join-Path $fixture 'node_modules/npm/bin/npx-cli.js') '// fixture npm/npx'
-  $global:HitherInstallerTest.Archive = Join-Path $temporary 'fixture.zip'
-  Compress-Archive -Path $fixture -DestinationPath $global:HitherInstallerTest.Archive
+  # A compiled stand-in helper records each command it receives.
+  $stub = Join-Path $temporary 'stub.js'
+  Set-Content $stub @'
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+if (process.argv[2] === '--version') { console.log('hither protocol 1 version 1.0.0'); process.exit(0); }
+appendFileSync(join(process.env.HITHER_STATE_DIR, 'calls.jsonl'), JSON.stringify(process.argv.slice(2)) + '\n');
+'@
+  $release = Join-Path $temporary 'release'
+  New-Item -ItemType Directory -Path $release | Out-Null
+  & bun build $stub --compile --outfile (Join-Path $release 'hither.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Could not build the stand-in helper.' }
+  Set-Content (Join-Path $release 'release.json') '{"version":"1.0.0","origin":"https://installer.fixture.test","target":"win32-x64"}'
+  $global:HitherInstallerTest.Archive = Join-Path $temporary 'hither-win32-x64.tar.gz'
+  & "$env:SystemRoot\System32\tar.exe" -czf $global:HitherInstallerTest.Archive -C $release .
+  $global:HitherInstallerTest.Hash = (Get-FileHash $global:HitherInstallerTest.Archive -Algorithm SHA256).Hash.ToLowerInvariant()
   $env:LOCALAPPDATA = Join-Path $temporary 'home'
   $env:HITHER_STATE_DIR = Join-Path $temporary 'state'
   $env:HITHER_URL = 'https://installer.fixture.test'
@@ -58,45 +47,30 @@ try {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-', '').ToLowerInvariant().Substring(0, 12) } finally { $sha.Dispose() }
   }
-  $global:HitherInstallerTest.InstallDir = Join-Path $env:LOCALAPPDATA ('hither/' + (Get-ShortHash $env:HITHER_URL))
+  $installDir = Join-Path $env:LOCALAPPDATA ('hither/' + (Get-ShortHash $env:HITHER_URL))
+  $launcher = Join-Path $installDir ('bin/hither-' + (Get-ShortHash $env:HITHER_STATE_DIR) + '.cmd')
   $env:PROCESSOR_ARCHITECTURE = 'AMD64'
   $env:PROCESSOR_ARCHITEW6432 = ''
-  & $installer
-  $runtime = Join-Path $global:HitherInstallerTest.InstallDir 'runtime/node-v26.13.0-win-x64/node.exe'
-  if (-not (Test-Path $runtime)) { throw 'Missing private runtime.' }
-  if ($global:HitherInstallerTest.Downloads -ne 1) { throw 'Runtime was not downloaded.' }
-  & $installer
-  if ($global:HitherInstallerTest.Downloads -ne 1) { throw 'Private runtime was not reused.' }
-  $npmCli = Join-Path $temporary 'system-node/node_modules/npm/bin/npx-cli.js'
-  Remove-Item $npmCli
-  $global:HitherInstallerTest.MissingNode = $false
-  & $installer
-  if (-not (Get-Content (Join-Path $global:HitherInstallerTest.InstallDir ('bin/hither-' + (Get-ShortHash $env:HITHER_STATE_DIR) + '.cmd')) -Raw).Contains($runtime)) { throw 'Node without npm/npx did not select the private runtime.' }
-  if (-not (Test-Path (Join-Path (Split-Path $runtime) 'node_modules/npm/bin/npx-cli.js'))) { throw 'Private runtime is missing npm/npx.' }
-  Set-Content $npmCli '// fixture'
-  $global:HitherInstallerTest.MissingNode = $true
-  $global:HitherInstallerTest.OldNode = Join-Path $temporary 'old-node.ps1'
-  Set-Content $global:HitherInstallerTest.OldNode 'Write-Output 18.0.0; $global:LASTEXITCODE = 0'
-  & $installer
-  if (-not (Get-Content (Join-Path $global:HitherInstallerTest.InstallDir ('bin/hither-' + (Get-ShortHash $env:HITHER_STATE_DIR) + '.cmd')) -Raw).Contains($runtime)) { throw 'Old Node did not select the private runtime.' }
-  $global:HitherInstallerTest.OldNode = $null
-  $global:HitherInstallerTest.MissingNode = $false
-  & $installer
-  if (-not (Get-Content (Join-Path $global:HitherInstallerTest.InstallDir ('bin/hither-' + (Get-ShortHash $env:HITHER_STATE_DIR) + '.cmd')) -Raw).Contains($realNode)) { throw 'Existing Node was not reused.' }
-  $global:HitherInstallerTest.MissingNode = $true
-  Remove-Item -Recurse -Force (Split-Path $runtime)
+
   $global:HitherInstallerTest.Tamper = $true
   $rejected = $false
   try { & $installer } catch {
-    if ($_.Exception.Message -ne 'Runtime checksum mismatch.') { throw }
+    if ($_.Exception.Message -ne 'Download checksum mismatch.') { throw }
     $rejected = $true
   }
-  if (-not $rejected -or (Test-Path $runtime)) { throw 'Corrupt runtime was accepted.' }
+  if (-not $rejected -or (Test-Path (Join-Path $installDir 'releases/1.0.0'))) { throw 'A corrupt download was accepted.' }
   $global:HitherInstallerTest.Tamper = $false
+
+  & $installer
+  $current = Get-Item (Join-Path $installDir 'current')
+  if ($current.LinkType -ne 'Junction' -or ($current.Target | Select-Object -First 1) -notmatch 'releases\\1\.0\.0$') { throw 'current does not point at the verified release.' }
+  if (-not (Get-Content $launcher -Raw).Contains((Join-Path $installDir 'current\hither.exe'))) { throw 'Launcher does not run the current release.' }
+  $downloads = $global:HitherInstallerTest.Downloads
+  & $installer
+  if ($global:HitherInstallerTest.Downloads -ne $downloads) { throw 'An installed release was downloaded again.' }
+
   New-Item -ItemType Directory -Force -Path $env:HITHER_STATE_DIR | Out-Null
   Set-Content (Join-Path $env:HITHER_STATE_DIR 'device.json') '{"url":"https://installer.fixture.test"}'
-  $global:HitherInstallerTest.MissingNode = $false
-  function Invoke-RestMethod { param($Uri) Get-Content $installer -Raw }
   & ([scriptblock]::Create((irm 'https://installer.fixture.test/install.ps1'))) TESTCODE
   $calls = Get-Content (Join-Path $env:HITHER_STATE_DIR 'calls.jsonl')
   if ($calls -notcontains '["pair","TESTCODE"]') { throw 'Pairing did not run.' }
@@ -119,10 +93,10 @@ try {
   $served = (Get-Content $installer -Raw).Replace('__HITHER_INSTALL_ORIGIN__', 'https://installer.fixture.test')
   & ([scriptblock]::Create($served))
   if ($env:HITHER_URL -ne 'https://installer.fixture.test') { throw 'Served origin did not reach the helper environment.' }
-  $launcherText = Get-Content (Join-Path $global:HitherInstallerTest.InstallDir ('bin/hither-' + (Get-ShortHash $env:HITHER_STATE_DIR) + '.cmd')) -Raw
+  $launcherText = Get-Content $launcher -Raw
   if (-not $launcherText.Contains('set "HITHER_STATE_DIR=' + $env:HITHER_STATE_DIR + '"')) { throw 'Launcher lost the chosen state directory.' }
   if (-not $launcherText.Contains('set "HITHER_URL=' + $env:HITHER_URL + '"')) { throw 'Launcher lost the chosen server.' }
-  Write-Host 'PASS: argument pairing/enrollment, numeric codes, invalid code rejection, served origin; pairing starts or repairs the background helper; missing Node, private runtime reuse, old Node fallback, existing Node reuse, and checksum rejection'
+  Write-Host 'PASS: verified release download and checksum rejection, current junction, release reuse, pairing/enrollment, numeric codes, invalid code rejection, served origin and background helper start'
 } finally {
   foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
   Remove-Item -Recurse -Force $temporary

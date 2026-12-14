@@ -24,7 +24,6 @@
     "web/routes/**/*.{ts,tsx}!",
     "src/server/worker.ts!",
     "src/helper/main.ts!",
-    "src/helper/mac-main.ts!",
     "src/cards/app.ts!",
     "packages/sdk/src/index.ts!",
     "packages/sdk/test/*.ts",

@@ -4,19 +4,26 @@ import type { z } from "zod";
 
 import { consentLabel } from "../shared/consent-label";
 import { api } from "./api";
-import { changeBrowserCopy, stopImportedBrowser } from "./browser/browser";
+import { forgetGrant, recordLasting } from "./approvals";
+import {
+  agentBrowserStatus,
+  changeBrowserCopy,
+  openAgentBrowser,
+  returnAgentBrowser,
+  stopImportedBrowser,
+} from "./browser/browser";
 import {
   importBrowserSession,
   listImportedProfiles,
   removeImportedProfile,
 } from "./browser/profiles";
 import { browserSources, discoverProfiles } from "./browser/sources";
-import { browserMenu, browserClicked } from "./browser/tray";
+import { browserMenu, browserClicked, chooseProfile } from "./browser/tray";
 import { ask } from "./consent-dialog";
 import { acceptDeepLink } from "./deep-link";
 import { decideExtension, extensionText, listExtensions } from "./extensions";
 import { withInteraction } from "./local-interaction";
-import { changeLocalPermissions } from "./local-permissions";
+import { changeLocalPermissions, withRow } from "./local-permissions";
 import { localOperations } from "./local-protocol";
 import type {
   LocalDispatch,
@@ -26,9 +33,16 @@ import type {
 } from "./local-protocol";
 import { machineStatus, revokeMachine } from "./local-state";
 import { macSetup } from "./mac-app";
-import { checkMacUpdate, restartToUpdate } from "./mac-update";
+import {
+  companyEndpointText,
+  forgetServer,
+  inventory,
+  setServerEnabled,
+} from "./mcp";
 import { releaseDesktop } from "./plugins/desktop";
+import { resumeDesktop, stopDesktop } from "./plugins/desktop-control";
 import { privacyStatus, observePrivacy, recordPrivacyFailure } from "./privacy";
+import { askSharing, saveSharing, sharingStatus, stopSharing } from "./sharing";
 import { stopHelper } from "./shutdown";
 import type { Config } from "./state";
 import {
@@ -36,6 +50,8 @@ import {
   listLocalSessions,
   revokeSessions,
 } from "./terminal/sessions";
+import { openUi } from "./ui";
+import { checkForUpdate, restartToUpdate } from "./update";
 
 type Handlers = {
   [K in LocalOperation]: (input: LocalInput<K>) => Promise<LocalOutput<K>>;
@@ -69,8 +85,14 @@ export function localControl(
       localOperations["connections.list"].output.parse(
         await call("/api/device/connections", {})
       ),
-    "connections.permissions": async ({ grantId, permissions }) =>
-      await changeLocalPermissions(await config(), grantId, permissions),
+    "connections.permissions": async (input) =>
+      await changeLocalPermissions(
+        await config(),
+        input.grantId,
+        "permissions" in input
+          ? () => input.permissions
+          : (current) => withRow(current, input.row, input.enabled)
+      ),
     "connections.revoke": async ({ grantId }) => {
       const current = await config();
       const connection = (
@@ -89,6 +111,7 @@ export function localControl(
         return { accepted: false };
       }
       await call("/api/device/connections/revoke", { grantId });
+      await forgetGrant(grantId);
       revokeSessions(grantId);
       await releaseDesktop(grantId);
       return { accepted: true };
@@ -97,6 +120,22 @@ export function localControl(
       await revokeMachine(await config());
       return { accepted: true };
     },
+    "sharing.status": async () => await sharingStatus(await config()),
+    "sharing.change": async () => {
+      const current = await config();
+      const { account } = await handlers["connections.list"]({});
+      if (!account) {
+        throw new Error("machine_not_enrolled");
+      }
+      const choice = await withInteraction(
+        async () => await askSharing(account.email, current.name, true)
+      );
+      await saveSharing(current, account.id, choice);
+      return { accepted: true };
+    },
+    "sharing.stop": async () => ({
+      accepted: await stopSharing(await config()),
+    }),
     "device.settings": async (input) =>
       localOperations["device.settings"].output.parse(
         await call("/api/device/settings", input)
@@ -128,6 +167,9 @@ export function localControl(
       if (chosen === "allow" || connection.requestedAt !== null) {
         await decideExtension(current, connection, chosen);
       }
+      if (chosen === "allow") {
+        await recordLasting(connectionId);
+      }
       return { accepted: chosen === "allow" };
     },
     "browser.menu": async () => await browserMenu(),
@@ -136,6 +178,17 @@ export function localControl(
         async () => await browserClicked(id, recordPrivacyFailure)
       ),
     }),
+    "browser.control": async ({ action }) => {
+      await (action === "return"
+        ? Promise.resolve(returnAgentBrowser())
+        : openAgentBrowser(action === "takeover"));
+      return { accepted: true };
+    },
+    "browser.use": async ({ profile }) => {
+      await chooseProfile(profile);
+      return { accepted: true };
+    },
+    "browser.status": async () => await agentBrowserStatus(),
     "browser.list": async () =>
       await Promise.all(
         browserSources.map(async (source) => ({
@@ -179,9 +232,40 @@ export function localControl(
       });
       return { accepted: true };
     },
-    "update.check": async () => await checkMacUpdate(),
+    "mcp.list": async () => await inventory(),
+    "mcp.set": async ({ server, enabled, confirmed }) => {
+      const row = (await inventory()).find((item) => item.id === server);
+      if (!row) {
+        throw new Error("mcp_server_not_found");
+      }
+      // A company endpoint sends tool data off this machine: ask at the machine.
+      if (enabled && row.endpoint && confirmed !== true) {
+        const allowed = await withInteraction(
+          async () => (await ask(companyEndpointText(row))) === true
+        );
+        if (!allowed) {
+          return { accepted: false };
+        }
+      }
+      await setServerEnabled(server, enabled);
+      return { accepted: true };
+    },
+    "mcp.forget": async ({ server }) => {
+      await forgetServer(server);
+      return { accepted: true };
+    },
+    "update.check": async () => await checkForUpdate(),
     "update.restart": async () => {
       await restartToUpdate();
+      return { accepted: true };
+    },
+    "ui.open": async () => ({ accepted: openUi() }),
+    "desktop.stop": async () => {
+      await stopDesktop();
+      return { accepted: true };
+    },
+    "desktop.resume": async () => {
+      resumeDesktop();
       return { accepted: true };
     },
     "connection.reconnect": async () => ({
