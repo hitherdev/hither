@@ -58,6 +58,7 @@ jobs:
         env:
           SIGN_P12: ${{ secrets.HITHER_MAC_SIGN_P12_BASE64 }}
           SIGN_PASSWORD: ${{ secrets.HITHER_MAC_SIGN_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.HITHER_MAC_SIGN_IDENTITY }}
         run: |
           umask 077
           keychain="$RUNNER_TEMP/hither-signing.keychain-db"
@@ -66,6 +67,13 @@ jobs:
           security unlock-keychain -p "$SIGN_PASSWORD" "$keychain"
           security import "$RUNNER_TEMP/hither-signing.p12" -k "$keychain" -P "$SIGN_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SIGN_PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # A self-signed identity signs only once trusted for code signing.
+          if ! security find-identity -v -p codesigning "$keychain" | grep -qi "$SIGN_IDENTITY"; then
+            security find-certificate -a -p "$keychain" > "$RUNNER_TEMP/hither-signing.pem"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/hither-signing.pem"
+            security find-identity -v -p codesigning "$keychain" | grep -qi "$SIGN_IDENTITY"
+          fi
           echo "HITHER_MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       - name: Build, sign, smoke and archive the Mac app
         if: runner.os == 'macOS'
@@ -81,7 +89,7 @@ jobs:
         if: always() && runner.os == 'macOS'
         run: |
           security delete-keychain "$RUNNER_TEMP/hither-signing.keychain-db" || true
-          rm -f "$RUNNER_TEMP/hither-signing.p12"
+          rm -f "$RUNNER_TEMP/hither-signing.p12" "$RUNNER_TEMP/hither-signing.pem"
       - name: Build and archive the release folder
         if: runner.os != 'macOS'
         shell: bash
