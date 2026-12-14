@@ -1104,9 +1104,11 @@ test("browser import", async () => {
           .join("\n");
         const pageIds = [...pageText.matchAll(/^(\d+):/gm)];
         assert.ok(pageIds.length, pageText);
-        const pageId = Number(pageIds.at(-1)[1]);
+        // Tools act on the selected page; the helper turns off page routing.
+        await managed.call("select_page", {
+          pageId: Number(pageIds.at(-1)[1]),
+        });
         const result = await managed.call("evaluate_script", {
-          pageId,
           function:
             "() => ({webdriver: navigator.webdriver, ua: navigator.userAgent})",
         });
