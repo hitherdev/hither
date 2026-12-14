@@ -97,7 +97,8 @@ if (source) {
       "--identifier",
       identifier,
       "--requirements",
-      `designated => identifier "${identifier}" and certificate leaf = H"${identity}"`,
+      // A leading "=" makes this the requirement text rather than a file path.
+      `=designated => identifier "${identifier}" and certificate leaf = H"${identity}"`,
       path,
     ]);
   // Nested code first, then the bundle that seals it.

@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, cp, mkdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { stageTools } from "./stage-tools.mjs";
@@ -86,10 +86,16 @@ if (values.archive && os !== "darwin") {
   const archive = resolve(values.out, `hither-${target}.tar.gz`);
   await rm(archive, { force: true });
   // Plain files and folders only; updaters refuse links in an archive.
-  execFileSync("tar", ["-czf", archive, "-C", output, "."], {
-    stdio: "inherit",
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
-  });
+  // Relative paths: Git Bash's tar reads a drive letter like D: as a host.
+  execFileSync(
+    "tar",
+    ["-czf", basename(archive), "-C", relative(dirname(archive), output), "."],
+    {
+      cwd: dirname(archive),
+      stdio: "inherit",
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+    }
+  );
   console.log(`Archived ${archive}`);
 }
 console.log(`Built ${output} (${version}, ${origin})`);
