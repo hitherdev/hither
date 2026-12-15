@@ -1,6 +1,6 @@
 name: Checks
-# Pull requests run Linux checks in parallel, plus Windows/macOS jobs only when
-# relevant paths change. A push to main deploys, skipping checks
+# Pull requests run Linux checks in parallel, plus window, Windows and macOS jobs
+# only when relevant paths change. A push to main deploys, skipping checks
 # when the merged tree matches a pull request head that already passed.
 on:
   pull_request:
@@ -26,6 +26,7 @@ jobs:
       tested: ${{ steps.plan.outputs.tested }}
       macos: ${{ steps.plan.outputs.macos }}
       windows: ${{ steps.plan.outputs.windows }}
+      ui: ${{ steps.plan.outputs.ui }}
     steps:
       - id: plan
         env:
@@ -41,19 +42,24 @@ jobs:
           tested=false
           macos=true
           windows=true
+          ui=true
 
           macos_re='^(src/helper/terminal/|src/helper/plugins/|src/helper/(default-blocks|policy|shutdown|state|mcp|health|revocations)\.ts$|src/shared/|tests/helper/(sandbox|policy)\.test\.mjs$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
           windows_re='^(src/helper/(service|release|update|state|bundle-info|app-entry|takeover|default-blocks|policy)\.ts$|scripts/(build-helper|stage-tools)\.mjs$|packages/helper-tools/|src/shared/|public/install\.ps1$|tests/helper/policy\.test\.mjs$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+
+          ui_re='^(native/ui/|\.github/workflows/check\.yml$)'
 
           match_paths() {
             local files="$1"
             if [ -z "$files" ] || printf '%s\n' "$files" | grep -qx '__ALL__'; then
               macos=true
               windows=true
+              ui=true
               return
             fi
             if printf '%s\n' "$files" | grep -Eq "$macos_re"; then macos=true; else macos=false; fi
             if printf '%s\n' "$files" | grep -Eq "$windows_re"; then windows=true; else windows=false; fi
+            if printf '%s\n' "$files" | grep -Eq "$ui_re"; then ui=true; else ui=false; fi
           }
 
           if [ "$EVENT" = "push" ]; then
@@ -86,11 +92,12 @@ jobs:
             fi
           fi
 
-          echo "plan: tested=$tested macos=$macos windows=$windows"
+          echo "plan: tested=$tested macos=$macos windows=$windows ui=$ui"
           {
             echo "tested=$tested"
             echo "macos=$macos"
             echo "windows=$windows"
+            echo "ui=$ui"
           } >> "$GITHUB_OUTPUT"
 
   static:
@@ -131,6 +138,14 @@ jobs:
   e2e:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' }}
+    # Two halves of about equal length; they set how long a pull request waits.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: web and agent, web: true, suites: agent }
+          - { name: sessions, suites: sessions guest revoke revoke-link }
+    name: e2e (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -140,17 +155,36 @@ jobs:
           sandbox: "true"
       - run: npm run build
       - run: npm run build:helper
-      - id: shell
+      - if: matrix.web
+        id: shell
         name: Install chrome-headless-shell
         run: |
           path=$(npx --yes @puppeteer/browsers@3.3.0 install chrome-headless-shell@stable --path "$RUNNER_TEMP/browsers" --format '{{path}}')
           echo "path=$path" >> "$GITHUB_OUTPUT"
-      - name: Web and MCP card tests
+      - if: matrix.web
+        name: Web and MCP card tests
         run: node tests/e2e/web-test.mjs
         env:
           HITHER_TEST_HEADLESS_SHELL: ${{ steps.shell.outputs.path }}
       - name: Integration suites
-        run: node tests/e2e/integration.mjs
+        run: node tests/e2e/integration.mjs ${{ matrix.suites }}
+
+  # Releases compile the window for every platform; this catches a break first.
+  window:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tested != 'true' && needs.plan.outputs.ui == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/ui
+      - working-directory: native/ui
+        run: cargo test --locked
+        env:
+          RUSTFLAGS: -D warnings
 
   windows-installer:
     needs: plan
@@ -188,7 +222,7 @@ jobs:
   # !cancelled() so a cancelled run fails instead of skipping (which GitHub
   # treats as passing for required checks).
   checks:
-    needs: [plan, static, unit, e2e, windows-installer, macos-sandbox]
+    needs: [plan, static, unit, e2e, window, windows-installer, macos-sandbox]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -201,6 +235,7 @@ jobs:
               if .plan.outputs.tested == "true" then true
               else
                 .static.result == "success" and .unit.result == "success" and .e2e.result == "success"
+                and (if .plan.outputs.ui == "true" then .window.result == "success" else .window.result == "skipped" end)
                 and (if .plan.outputs.windows == "true" then .["windows-installer"].result == "success" else .["windows-installer"].result == "skipped" end)
                 and (if .plan.outputs.macos == "true" then .["macos-sandbox"].result == "success" else .["macos-sandbox"].result == "skipped" end)
               end
