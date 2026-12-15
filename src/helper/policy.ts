@@ -22,35 +22,57 @@ import { pathOf } from "./state";
 function localPath(path: string) {
   return pathOf(path);
 }
-async function canonical(path: string, depth = 0): Promise<string> {
+function unresolved(code: string | undefined, allowOpaque: boolean): boolean {
+  return (
+    // ENOTDIR: an ancestor is a regular file, so the path is missing.
+    code === "ENOENT" ||
+    code === "ENOTDIR" ||
+    (allowOpaque && (code === "EACCES" || code === "EPERM"))
+  );
+}
+
+async function canonical(
+  path: string,
+  allowOpaque = false,
+  depth = 0
+): Promise<string> {
   if (depth > 64) {
     throw new Error("symlink_resolution_limit");
   }
   try {
     return await realpath(path);
   } catch (error) {
-    // ENOTDIR: a parent is a regular file, so the path is missing like ENOENT.
     const { code } = error as NodeJS.ErrnoException;
-    if (code !== "ENOENT" && code !== "ENOTDIR") {
+    if (!unresolved(code, allowOpaque)) {
       throw error;
     }
-    const link = await linkTarget(path);
+    const link = await linkTarget(path, allowOpaque);
     if (link !== null) {
-      return await canonical(resolve(dirname(path), link), depth + 1);
+      return await canonical(
+        resolve(dirname(path), link),
+        allowOpaque,
+        depth + 1
+      );
     }
     const parent = dirname(path);
     if (parent === path) {
       throw error;
     }
-    return join(await canonical(parent, depth + 1), basename(path));
+    return join(
+      await canonical(parent, allowOpaque, depth + 1),
+      basename(path)
+    );
   }
 }
-async function linkTarget(path: string): Promise<string | null> {
+async function linkTarget(
+  path: string,
+  allowOpaque: boolean
+): Promise<string | null> {
   try {
     return await readlink(path);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EINVAL") {
+    if (code === "EINVAL" || unresolved(code, allowOpaque)) {
       return null;
     }
     throw error;
@@ -71,10 +93,14 @@ export async function resolvedFolder(path: string): Promise<string> {
 export { inside as insidePath };
 
 let privateRoots: Promise<string[]> | null = null;
-/** Private paths as written and as they really resolve (e.g. /private/var). */
+/**
+ * Keep the literal paths and resolve any visible links or ancestors. The OS
+ * can hide some default roots from the helper (for example Messages on macOS).
+ * Only default roots can use this fallback. Requested paths must resolve.
+ */
 async function defaultBlockRoots(): Promise<string[]> {
   privateRoots ??= Promise.all(
-    privatePaths.map(async (path) => await canonical(path))
+    privatePaths.map(async (path) => await canonical(path, true))
   ).then((resolved) => [...new Set([...privatePaths, ...resolved])]);
   return await privateRoots;
 }
