@@ -126,7 +126,18 @@ try {
     privateKey.export({ format: "pem", type: "pkcs8" })
   ));
   assert.equal(await contactHelper("update.check", {}), "ready");
-  await contactHelper("update.restart", {});
+  try {
+    await contactHelper("update.restart", {});
+  } catch (error) {
+    // Launchd can stop the old helper before it sends its control reply.
+    // Confirm the new version and its update result without retrying restart.
+    if (
+      !(error instanceof SyntaxError) ||
+      error.message !== "Unexpected end of JSON input"
+    ) {
+      throw error;
+    }
+  }
   await running("2.0.0");
   for (let i = 0; i < 100; i++) {
     const result = await readFile(

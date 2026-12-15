@@ -161,7 +161,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - name: Verify file permissions with unreadable protected folders
-        run: npx vp test tests/helper/policy.test.mjs -t "unreadable default folders"
+        run: node node_modules/vite-plus/bin/vp test tests/helper/policy.test.mjs -t "unreadable default folders"
       - name: Test real Windows background startup
         run: node tests/platform/windows-service-test.mjs
       - name: Test release install
@@ -180,9 +180,9 @@ jobs:
           sandbox: "true"
           bun: "false"
       - name: Verify file permissions with unreadable protected folders
-        run: npx vp test tests/helper/policy.test.mjs -t "unreadable default folders"
+        run: node node_modules/vite-plus/bin/vp test tests/helper/policy.test.mjs -t "unreadable default folders"
       - name: Verify macOS sandbox boundaries
-        run: npx vp test tests/helper/sandbox.test.mjs
+        run: node node_modules/vite-plus/bin/vp test tests/helper/sandbox.test.mjs
 
   # Branch protection requires a check named "checks". Use always() rather than
   # !cancelled() so a cancelled run fails instead of skipping (which GitHub
