@@ -1,6 +1,8 @@
 name: Build a helper release
 # Builds each target's helper with its native UI and pinned tools, signs the
-# Mac apps, and uploads the archives. Publication is a separate owner command:
+# Mac apps, and uploads the archives. Every merge to main that changes the helper
+# builds the next patch version, so publishing starts from a finished build:
+#   gh run download RUN -D DIR, then move every file into dist/release
 #   HITHER_RELEASE_PRIVATE_KEY_FILE=... node scripts/publish-release.mjs BUCKET dist/release
 on:
   workflow_dispatch:
@@ -18,43 +20,97 @@ on:
         default: false
   push:
     tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+    branches: [main]
+    paths:
+      - src/helper/**
+      - src/shared/**
+      - native/**
+      - packages/helper-tools/**
+      - public/brand/AppIcon.icns
+      - scripts/build-helper.mjs
+      - scripts/package-mac.mjs
+      - scripts/stage-tools.mjs
+      - package.json
+      - bun.lock
+      - .github/workflows/release.yml
 permissions:
   contents: read
+# Only the newest merge is worth publishing; asked-for builds always finish.
+concurrency:
+  group: release-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  targets:
+  version:
     runs-on: ubuntu-24.04
     outputs:
-      include: ${{ steps.pick.outputs.include }}
+      version: ${{ steps.pick.outputs.version }}
     steps:
-      # Intel Macs build only for X.Y.0, or when asked; otherwise they keep the
-      # last release built for them.
       - id: pick
         env:
-          VERSION: ${{ inputs.version || github.ref_name }}
-          INTEL: ${{ inputs.intel }}
+          ASKED: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
-          intel='{"runner":"macos-15-intel","target":"darwin-x64"},'
-          case "$VERSION" in *.0) ;; *) [ "$INTEL" = true ] || intel= ;; esac
-          echo "include=[$intel"'
-            {"runner":"macos-15","target":"darwin-arm64"},
-            {"runner":"ubuntu-24.04","target":"linux-x64"},
-            {"runner":"ubuntu-24.04-arm","target":"linux-arm64"},
-            {"runner":"windows-latest","target":"win32-x64"},
-            {"runner":"windows-11-arm","target":"win32-arm64"}]' | tr -d '\n ' >> "$GITHUB_OUTPUT"
-  build:
-    needs: targets
+          version="${ASKED#v}"
+          if [ -z "$version" ]; then
+            version=$(curl -fsS --retry 3 https://hither.dev/downloads/latest.json |
+              jq -er '.manifest | fromjson | .version | split(".") | .[2] = (.[2] | tonumber + 1 | tostring) | join(".")')
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Hither $version" >> "$GITHUB_STEP_SUMMARY"
+
+  # Apple silicon compiles the Intel window in about half the time an Intel
+  # runner takes, which then finds it in the cache.
+  intel-window:
+    needs: version
+    if: ${{ inputs.intel || endsWith(needs.version.outputs.version, '.0') }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - id: ui
+        uses: actions/cache/restore@v6
+        with:
+          path: &window-path |
+            native/ui/target/release/hither-ui
+            native/ui/target/release/hither-ui.exe
+          key: hither-ui-darwin-x64-${{ hashFiles('native/ui/Cargo.*', 'native/ui/src/**', 'native/ui/icons/**') }}
+      - if: steps.ui.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - if: steps.ui.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/ui
+      - if: steps.ui.outputs.cache-hit != 'true'
+        working-directory: native/ui
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/release
+          cp target/x86_64-apple-darwin/release/hither-ui target/release/
+          test "$(lipo -archs target/release/hither-ui)" = x86_64
+      - if: steps.ui.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *window-path
+          key: ${{ steps.ui.outputs.cache-primary-key }}
+
+  # Intel Macs build only for X.Y.0, or when asked; otherwise they keep the
+  # last release built for them.
+  build-intel:
+    needs: [version, intel-window]
     strategy:
-      fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.targets.outputs.include) }}
+        include:
+          - { runner: macos-15-intel, target: darwin-x64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
-    env:
-      RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+    env: &build-env
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
       RELEASE_ORIGIN: ${{ inputs.origin || 'https://hither.dev' }}
       # The public half of the release key; helpers verify every update with it.
       HITHER_RELEASE_PUBLIC_KEY: ${{ vars.HITHER_RELEASE_PUBLIC_KEY }}
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - name: Require the release key
@@ -65,9 +121,7 @@ jobs:
       - id: ui
         uses: actions/cache/restore@v6
         with:
-          path: |
-            native/ui/target/release/hither-ui
-            native/ui/target/release/hither-ui.exe
+          path: *window-path
           key: hither-ui-${{ matrix.target }}-${{ hashFiles('native/ui/Cargo.*', 'native/ui/src/**', 'native/ui/icons/**') }}
       - if: steps.ui.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@stable
@@ -84,9 +138,7 @@ jobs:
       - if: steps.ui.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: |
-            native/ui/target/release/hither-ui
-            native/ui/target/release/hither-ui.exe
+          path: *window-path
           key: ${{ steps.ui.outputs.cache-primary-key }}
       - name: Check the native UI starts
         shell: bash
@@ -125,7 +177,7 @@ jobs:
           HITHER_MAC_SIGN_IDENTITY: ${{ secrets.HITHER_MAC_SIGN_IDENTITY }}
         run: |
           arch="${{ matrix.target }}"
-          node scripts/package-mac.mjs "${RELEASE_VERSION#v}" "$RELEASE_ORIGIN" "${arch#darwin-}"
+          node scripts/package-mac.mjs "$RELEASE_VERSION" "$RELEASE_ORIGIN" "${arch#darwin-}"
           node tests/platform/mac-release-test.mjs
           node tests/platform/mac-update-test.mjs
           mkdir -p dist/release
@@ -139,7 +191,7 @@ jobs:
         if: runner.os != 'macOS'
         shell: bash
         run: |
-          node scripts/build-helper.mjs --target "${{ matrix.target }}" --version "${RELEASE_VERSION#v}" --origin "$RELEASE_ORIGIN" --archive
+          node scripts/build-helper.mjs --target "${{ matrix.target }}" --version "$RELEASE_VERSION" --origin "$RELEASE_ORIGIN" --archive
           mkdir -p dist/release
           cp "dist/helper/hither-${{ matrix.target }}.tar.gz" dist/release/
       - uses: actions/upload-artifact@v6
@@ -147,3 +199,19 @@ jobs:
           name: helper-${{ matrix.target }}
           path: dist/release/
           retention-days: 30
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-latest, target: win32-x64 }
+          - { runner: windows-11-arm, target: win32-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env: *build-env
+    steps: *build-steps

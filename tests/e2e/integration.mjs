@@ -12,7 +12,7 @@ import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
 import { turnstileSiteKey, turnstileSecretKey } from "../support/turnstile.mjs";
 
 // Each suite gets the Worker URL. Name suites as arguments to run only those;
-// CI runs each on its own machine. With no arguments, all run in order.
+// CI splits them between two machines. With no arguments, all run in order.
 const suites = {
   sessions: "tests/e2e/live-session-journal-test.mjs",
   agent: "tests/e2e/live-agent-test.mjs",
