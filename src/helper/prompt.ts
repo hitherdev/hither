@@ -142,27 +142,27 @@ const errorMessages: Record<string, string> = {
   enrollment_denied:
     "Account enrollment declined. Run setup again if you want to allow it.",
   browser_import_denied:
-    "Browser copy declined. Choose Copy sign-ins from in the tray Browser sign-ins menu, or run the import command again, if you want to allow it.",
+    "Browser copy declined. You can try again anytime in Hither → Browser.",
   source_profile_missing:
-    "The source browser profile is no longer available. Choose another profile from Copy sign-ins from in the tray Browser sign-ins menu.",
+    "That browser profile is no longer available. Choose another profile in Hither → Browser.",
   browser_busy:
-    "A browser call is still running. Wait for it to finish, then try again from the tray Browser sign-ins menu.",
+    "An AI app is currently using the browser. Wait for it to finish, then try again in Hither → Browser.",
   browser_copy_in_progress:
-    "The browser copy is being changed. Wait for it to finish, then try again.",
+    "Sign-ins are already being copied. Wait a moment, then try again.",
   source_browser_running:
-    "Quit the source browser before copying, then try again from the tray Browser sign-ins menu.",
+    "Quit that browser first, then try copying again in Hither → Browser.",
   browser_import_empty:
-    "No sign-ins could be copied. Some cookies may have expired or could not be decrypted.",
+    "No sign-ins could be copied. Some cookies may have expired or could not be unlocked.",
   browser_profile_restore_failed:
     "The previous browser copy could not be restored. Contact support before trying again.",
   safari_needs_full_disk_access:
-    "Hither needs permission to read Safari data. Check macOS Privacy & Security, then retry from the tray Browser sign-ins menu.",
+    "Hither needs Full Disk Access to copy Safari sign-ins. Turn it on in macOS Privacy & Security, then retry in Hither → Browser.",
   browser_app_bound_encryption:
-    "This browser protects its sign-ins with app-bound encryption. Sign in directly in the agent's browser instead.",
+    "This browser protects its sign-ins with app-bound encryption. Sign in directly in Hither’s AI browser instead.",
   browser_keychain_denied:
-    "Keychain access was declined. Try copying again from the tray Browser sign-ins menu and allow access once.",
+    "Keychain access was declined. Try copying again in Hither → Browser and allow access once.",
   browser_removal_denied:
-    "Browser removal declined. Choose Remove copy in the tray Browser sign-ins menu, or run the removal command again, if you want to allow it.",
+    "Removal canceled. You can remove the copied sign-ins anytime in Hither → Browser.",
 };
 
 export function humanError(error: unknown, showCode = true): string {

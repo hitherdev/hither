@@ -1,32 +1,85 @@
-//! Local artwork only. An icon is a visual hint, never proof of identity.
+//! Local artwork and visual primitives. An icon is a visual hint, never proof of identity.
 use rune::{
-    el, hex, row,
-    tok::{self, Family, Theme},
-    El, Pixels, TextStyle,
+    col, el, hex, oklch, row, text,
+    tok::{self, Family, Theme, type_},
+    Color, El, Pixels, TextStyle,
 };
 use std::sync::OnceLock;
 
 pub fn theme(dark: bool) -> Theme {
     // web/theme.css and the landing page's paper variant.
     let color = |light, night| hex(if dark { night } else { light }).unwrap();
-    let rule = color("#d4ccb4", "#303030");
+    let rule = color("#ded6c0", "#2d2d2d");
     Theme {
-        bg: color("#f2eddd", "#151515"),
-        card: color("#faf7ee", "#1a1a1a"),
-        text: color("#1b1f1a", "#f1efeb"),
-        text_secondary: color("#575c50", "#aba9a6"),
+        bg: color("#f3eee0", "#141414"),
+        card: color("#fbf8f0", "#1c1c1c"),
+        text: color("#1b1f1a", "#f2f0ec"),
+        text_secondary: color("#5f6458", "#a4a29e"),
         card_border: rule,
         separator: rule,
-        control_track: color("#b0aa99", "#575c50"),
-        control_off: color("#dce6f0", "#1b2a3a"),
-        indicator: color("#2f5b86", "#8db2da"),
+        control_track: color("#b9b29f", "#4c4c48"),
+        control_off: color("#e5edf5", "#202e3e"),
+        indicator: color("#2b5a84", "#84aee0"),
         edge: color("#c88a12", "#f2c14e"),
         ..tok::theme(dark)
     }
 }
 
+pub fn dark_mode(t: Theme) -> bool {
+    t.bg.g <= 0.5
+}
+
+pub fn accent_green(t: Theme) -> Color {
+    hex(if dark_mode(t) { "#62d17e" } else { "#277647" }).unwrap()
+}
+
+pub fn accent_amber(t: Theme) -> Color {
+    hex(if dark_mode(t) { "#f2be5c" } else { "#a96b09" }).unwrap()
+}
+
+pub fn accent_red(t: Theme) -> Color {
+    if dark_mode(t) {
+        oklch(0.72, 0.17, 29.0)
+    } else {
+        oklch(0.50, 0.19, 29.0)
+    }
+}
+
 pub fn heading(size: f32) -> TextStyle {
     TextStyle::new(size, 600.0).family(Family::Named("Newsreader, Georgia, DejaVu Serif"))
+}
+
+/// Elevated rounded surface card for grouping related controls cleanly.
+pub fn card(key: &str, t: Theme, content: El) -> El {
+    let shadow = if dark_mode(t) {
+        oklch(0.0, 0.0, 0.0).alpha(0.32)
+    } else {
+        oklch(0.25, 0.02, 85.0).alpha(0.07)
+    };
+    col()
+        .key(key.to_owned())
+        .shrink_by(0.0)
+        .radius(12.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(0.0, 2.0, shadow)
+        .child(content)
+}
+
+/// Compact status pill with an optional leading dot.
+pub fn pill(label: &str, fg: Color, bg: Color, dot: Option<Color>) -> El {
+    let mut r = row()
+        .shrink_by(0.0)
+        .center_y()
+        .gap(6.0)
+        .px(10.0)
+        .py(4.0)
+        .radius(999.0)
+        .fill(bg);
+    if let Some(dot_color) = dot {
+        r = r.child(el().size(7.0, 7.0).radius(4.0).shrink_by(0.0).fill(dot_color));
+    }
+    r.child(text(label.to_owned()).font(type_::LABEL).color(fg))
 }
 
 fn decode(bytes: &[u8]) -> Option<Pixels> {

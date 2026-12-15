@@ -134,6 +134,11 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   private transferDrain: Promise<void> | null = null;
   /** After the helper didn't take a transfer, the queue retries at this time. */
   private transferRetryAt: number | null = null;
+  /** Coalesces overlapping alarm writes so an earlier deadline is never clobbered. */
+  private alarmScheduling: Promise<void> | null = null;
+  private alarmDirty = false;
+  /** Throttles direct-call retention pruning so hot direct calls stay fast. */
+  private lastCallPruneAt = 0;
 
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
@@ -195,11 +200,16 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     await this.scheduleNextAlarm();
   }
 
-  private pruneCalls(): void {
+  private pruneCalls(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastCallPruneAt < 60_000) {
+      return;
+    }
+    this.lastCallPruneAt = now;
     const expired = this.callDb
       .select({ id: calls.id })
       .from(calls)
-      .where(lt(calls.started_at, new Date(Date.now() - callRetentionMs)))
+      .where(lt(calls.started_at, new Date(now - callRetentionMs)))
       .limit(100);
     this.callDb.delete(calls).where(inArray(calls.id, expired)).run();
   }
@@ -267,28 +277,41 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
 
   /** Records a direct call's outcome. A job's status belongs to the job. */
   finishCall(id: string, status: string): void {
-    const call = this.callDb
-      .select()
-      .from(calls)
-      .where(and(eq(calls.id, id), eq(calls.kind, "direct")))
-      .get();
-    this.callDb
+    const now = new Date();
+    const settled = this.callDb
       .update(calls)
-      .set({ status, finished_at: new Date() })
-      .where(and(eq(calls.id, id), eq(calls.kind, "direct")))
-      .run();
-    // A later recovery can settle an uncertain call again; it counts once.
-    if (call?.status === "pending") {
+      .set({ status, finished_at: now })
+      .where(
+        and(
+          eq(calls.id, id),
+          eq(calls.kind, "direct"),
+          eq(calls.status, "pending")
+        )
+      )
+      .returning({
+        agent_id: calls.agent_id,
+        operation: calls.operation,
+        started_at: calls.started_at,
+      })
+      .get();
+    if (settled) {
       this.report({
-        agentId: call.agent_id,
+        agentId: settled.agent_id,
         recordType: "direct_call",
-        operation: call.operation,
+        operation: settled.operation,
         outcome: callOutcome(status),
         error: status,
         executionMode: "direct",
-        durationMs: Date.now() - call.started_at.getTime(),
+        durationMs: now.getTime() - settled.started_at.getTime(),
       });
+      return;
     }
+    // A later recovery can settle an uncertain call again; it counts once.
+    this.callDb
+      .update(calls)
+      .set({ status, finished_at: now })
+      .where(and(eq(calls.id, id), eq(calls.kind, "direct")))
+      .run();
   }
 
   private callRows() {
@@ -725,6 +748,23 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
    * recovery alarm stays close in case the broker restarts mid-delivery.
    */
   private async scheduleNextAlarm(): Promise<void> {
+    if (this.alarmScheduling) {
+      this.alarmDirty = true;
+      await this.alarmScheduling;
+      return;
+    }
+    this.alarmScheduling = (async () => {
+      do {
+        this.alarmDirty = false;
+        await this.applyNextAlarm();
+      } while (this.alarmDirty);
+    })().finally(() => {
+      this.alarmScheduling = null;
+    });
+    await this.alarmScheduling;
+  }
+
+  private async applyNextAlarm(): Promise<void> {
     const now = Date.now();
     const drainAt =
       this.readiness() === "ready" && !this.draining
@@ -761,6 +801,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       async () => await checkTerminalJobs(this.env, this.jobs, now)
     );
     if (now >= this.pruneAfter) {
+      this.pruneCalls(true);
       const pruned = await alarmStep(
         "prune",
         async () => await pruneJobs(this.env, this.jobs, now)

@@ -38,19 +38,22 @@ export interface BrowserMenuItem {
 type Status = Awaited<ReturnType<typeof agentBrowserStatus>>;
 type Copy = Awaited<ReturnType<typeof readImportedProfile>> | undefined;
 
+const sourceCacheTtlMs = 15_000;
+let cachedSources: { at: number; items: BrowserMenuItem[] } | undefined;
+
 /** What agents use now, then who holds it: facts, not actions. */
 function statusLines(status: Status, copy: Copy): BrowserMenuItem[] {
-  let summary = "Separate from your everyday browser";
+  let summary = "Fresh browser (no saved sign-ins)";
   if (status.missing) {
-    summary = "Choose another browser in Sign-ins";
+    summary = "Saved browser copy unavailable. Pick another below";
   } else if (copy) {
-    summary = `Sign-ins from ${copy.name}`;
+    summary = `Using sign-ins from ${copy.name}`;
   }
   const lines: BrowserMenuItem[] = [
     { title: summary, icon: copy?.source, enabled: false },
   ];
   if (status.heldByPerson) {
-    lines.push({ title: "Browser automation paused", enabled: false });
+    lines.push({ title: "Paused (you’re in control)", enabled: false });
   } else if (status.controller) {
     lines.push({
       title: `In use by ${status.controller}`,
@@ -71,16 +74,16 @@ function controlItems(status: Status): BrowserMenuItem[] {
   const items: BrowserMenuItem[] = [];
   const canOpen = status.visible && !status.missing;
   if (canOpen) {
-    items.push({ id: "browser:open", title: "Open agent browser" });
+    items.push({ id: "browser:open", title: "Open AI browser" });
   }
   if (status.otherProfileHeld) {
     items.push({ id: "browser:return", title: "Release other profile" });
   } else if (status.heldByPerson) {
-    items.push({ id: "browser:return", title: "Return control" });
+    items.push({ id: "browser:return", title: "Hand back to AI" });
   } else if (canOpen) {
     items.push(
       status.controller
-        ? { id: "browser:takeover", title: "Pause AI & take over" }
+        ? { id: "browser:takeover", title: "Take over browser" }
         : { id: "browser:signin", title: "Sign in yourself" }
     );
   }
@@ -95,14 +98,14 @@ async function profileItems(
   if (copy || status.missing) {
     items.push({
       id: "browser:use:blank",
-      title: "Use the default browser profile instead",
+      title: "Start fresh (no saved sign-ins)",
     });
   }
   for (const other of await listImportedProfiles()) {
     if (other.id !== copy?.id) {
       items.push({
         id: `browser:use:${other.id}`,
-        title: `Use copy of ${other.name}`,
+        title: `Use sign-ins from ${other.name}`,
         icon: other.source,
       });
     }
@@ -113,16 +116,26 @@ async function profileItems(
 /** Copying asks in a dialog, so it is offered only where one can show. */
 async function copyItems(
   context: SourceEnvironment,
-  copy: Copy
+  copy: Copy,
+  useCache: boolean
 ): Promise<BrowserMenuItem[]> {
-  const sources: BrowserMenuItem[] = [];
-  for (const source of browserSources) {
-    for (const profile of await discoverMenuProfiles(source, context)) {
-      sources.push({
-        id: `browser:copy:${source.id}:${encodeURIComponent(profile.directory)}`,
-        title: `${source.name} · ${profile.name}`,
-        icon: source.id,
-      });
+  const now = Date.now();
+  let sources: BrowserMenuItem[];
+  if (useCache && cachedSources && now - cachedSources.at < sourceCacheTtlMs) {
+    sources = cachedSources.items;
+  } else {
+    sources = [];
+    for (const source of browserSources) {
+      for (const profile of await discoverMenuProfiles(source, context)) {
+        sources.push({
+          id: `browser:copy:${source.id}:${encodeURIComponent(profile.directory)}`,
+          title: `${source.name} · ${profile.name}`,
+          icon: source.id,
+        });
+      }
+    }
+    if (useCache) {
+      cachedSources = { at: now, items: sources };
     }
   }
   const items: BrowserMenuItem[] = [
@@ -134,17 +147,19 @@ async function copyItems(
   ];
   if (copy) {
     items.push(
-      { id: "browser:refresh", title: "Update sign-ins from the same browser" },
-      { id: "browser:remove", title: "Delete copy and its sign-ins…" }
+      { id: "browser:refresh", title: "Refresh sign-ins" },
+      { id: "browser:remove", title: "Remove copied sign-ins…" }
     );
   }
   return items;
 }
 
 export async function browserMenu(
-  context: SourceEnvironment = sourceEnvironment(),
+  context?: SourceEnvironment,
   dialogs = dialogAvailable()
 ): Promise<BrowserMenuItem> {
+  const useCache = context === undefined;
+  const resolved = context ?? sourceEnvironment();
   const status = await agentBrowserStatus();
   const copy = status.selected
     ? await readImportedProfile(status.selected.id)
@@ -155,9 +170,17 @@ export async function browserMenu(
       ...statusLines(status, copy),
       ...controlItems(status),
       ...(await profileItems(status, copy)),
-      ...(dialogs ? await copyItems(context, copy) : []),
+      ...(dialogs ? await copyItems(resolved, copy, useCache) : []),
     ],
   };
+}
+
+function invalidatesSourceCache(id: string): boolean {
+  return (
+    id.startsWith("browser:copy:") ||
+    id === "browser:refresh" ||
+    id === "browser:remove"
+  );
 }
 
 export async function browserClicked(
@@ -166,6 +189,9 @@ export async function browserClicked(
 ): Promise<boolean> {
   if (!id.startsWith("browser:")) {
     return false;
+  }
+  if (invalidatesSourceCache(id)) {
+    cachedSources = undefined;
   }
   // Opening, Take over, Return control and choosing a profile ask nothing.
   if (

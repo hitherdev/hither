@@ -4,7 +4,7 @@ import {
   and,
   desc,
   eq,
-  gte,
+  gt,
   isNotNull,
   isNull,
   max,
@@ -283,12 +283,12 @@ async function oauthActor(
     .where(
       and(
         eq(oauthAccessToken.token, await tokenHash(token)),
-        gte(oauthAccessToken.expiresAt, clock),
+        gt(oauthAccessToken.expiresAt, clock),
         isNull(oauthAccessToken.revoked),
         sql`coalesce(${oauthClient.disabled}, 0) = 0`,
         or(
           isNull(oauthAccessToken.sessionId),
-          gte(authSession.expiresAt, clock)
+          gt(authSession.expiresAt, clock)
         ),
         sql`json_type(${oauthAccessToken.scopes}) = 'array' and json_type(${oauthAccessToken.resources}) = 'array'`,
         sql`exists (select 1 from json_each(${oauthAccessToken.scopes}) where value = 'mcp')`,

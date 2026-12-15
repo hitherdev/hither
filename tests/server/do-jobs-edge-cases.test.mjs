@@ -241,7 +241,66 @@ test("do jobs edge cases", async () => {
     env.BULK.delete = origDelete;
   }
 
+  // 6. Overlapping large R2 replies for one running job must preserve the stored R2 object.
+  const r2RaceId = `${device}.${randomUUID()}`;
+  const largePayload = "x".repeat(2_000_000);
+  ctx.storage.sql.exec(
+    "INSERT INTO calls(id,agent_id,operation,kind,status,started_at) VALUES(?,?,'files.read','job',NULL,?)",
+    r2RaceId,
+    identity.agentId,
+    now
+  );
+  ctx.storage.sql.exec(
+    "INSERT INTO jobs(id,agent_id,grant_id,operation,args,status,submitted_at,expires_at,dispatched_at,updated_at,retain_until) VALUES(?,?,?,'files.read',NULL,'running',?,?,?,?,?)",
+    r2RaceId,
+    identity.agentId,
+    grant,
+    now,
+    now + 60_000,
+    now,
+    now,
+    now + 120_000
+  );
+  const origPut = env.BULK.put.bind(env.BULK);
+  env.BULK.put = async (key, value) => {
+    await Promise.resolve();
+    await origPut(key, value);
+    await Promise.resolve();
+  };
+  try {
+    const r2Call = broker.executeOperation({
+      id: r2RaceId,
+      operation: "files.read",
+      args: { path: "/big" },
+    });
+    const frameA = JSON.stringify({
+      id: r2RaceId,
+      ok: true,
+      result: { tag: "a", content: largePayload },
+    });
+    const frameB = JSON.stringify({
+      id: r2RaceId,
+      ok: true,
+      result: { tag: "b", content: largePayload },
+    });
+    await Promise.all([
+      broker.webSocketMessage(newSocket, frameA),
+      broker.webSocketMessage(newSocket, frameB),
+    ]);
+    await r2Call;
+  } finally {
+    env.BULK.put = origPut;
+  }
+  const r2RaceJob = await broker.getJob(r2RaceId, identity.agentId);
+  assert.equal(r2RaceJob.status, "completed");
+  assert.equal(r2RaceJob.inR2, true);
+  const storedR2 = await env.BULK.get(`job-results/${r2RaceId}`);
+  assert.ok(storedR2, "expected R2 object to survive concurrent replies");
+  const parsedR2 = JSON.parse(await storedR2.text());
+  assert.equal(parsedR2.ok, true);
+  assert.equal(parsedR2.result?.content?.length, largePayload.length);
+
   console.log(
-    "PASS: requestId whitespace refusal, per-socket pending isolation, >24h terminal reconciliation, revoked output stripping, and prune error backoff"
+    "PASS: requestId whitespace refusal, per-socket pending isolation, >24h terminal reconciliation, revoked output stripping, prune error backoff, and concurrent R2 reply preservation"
   );
 });

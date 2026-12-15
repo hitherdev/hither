@@ -1,8 +1,12 @@
 //! A short-lived window reads a single form from the helper. Closing or cancelling
 //! exits without writing a decision. Only pressing the affirmative button submits.
-use super::brand::{heading, theme, with_icon};
+use super::brand::{card, heading, theme, with_icon};
 use super::home::{button, scroll};
-use rune::{col, el, row, text, tok::{type_, Theme}, AppSpec, Cx, El, Tx};
+use rune::{
+    col, el, row, text,
+    tok::{type_, Theme},
+    AppSpec, Cx, El, Key, KeyEvent, Tx,
+};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -70,8 +74,7 @@ impl Form {
 fn group(key: &str, title: &str, t: Theme) -> El {
     text(title.to_owned())
         .key(key.to_owned())
-        .mt(18.0)
-        .mb(2.0)
+        .px(2.0)
         .font(type_::LABEL)
         .color(t.text_secondary)
 }
@@ -117,9 +120,9 @@ fn header(form: &Form, t: Theme) -> El {
         t,
         row()
             .key("header")
-            .px(22.0)
-            .pt(if cfg!(target_os = "macos") { 34.0 } else { 18.0 })
-            .pb(6.0)
+            .px(24.0)
+            .pt(if cfg!(target_os = "macos") { 34.0 } else { 20.0 })
+            .pb(10.0)
             .gap(12.0)
             .center_y(),
         &form.icon,
@@ -138,7 +141,12 @@ fn facts(form: &Form, t: Theme) -> El {
         list = list.child(
             with_icon(
                 t,
-                row().key(format!("fact-{i}")).py(10.0).gap(12.0).center_y(),
+                row()
+                    .key(format!("fact-{i}"))
+                    .px(14.0)
+                    .py(11.0)
+                    .gap(12.0)
+                    .center_y(),
                 &fact.icon,
                 &[],
                 18.0,
@@ -152,7 +160,7 @@ fn facts(form: &Form, t: Theme) -> El {
             )
             .child(
                 text(fact.value.clone())
-                    .font(type_::BODY)
+                    .font(type_::LABEL)
                     .color(t.text_secondary)
                     .shrink()
                     .wrap_anywhere(),
@@ -190,10 +198,10 @@ fn option(form: &Form, i: usize, t: Theme) -> El {
             .checked(checked)
             .focusable(true)
             .on_press(move |s: &mut Form| s.toggle(i))
-            .py(10.0)
+            .px(14.0)
+            .py(11.0)
             .gap(12.0)
             .center_y()
-            .radius(6.0)
             .hover(t.control_off)
             .press(t.press),
         &option.icon,
@@ -206,27 +214,62 @@ fn option(form: &Form, i: usize, t: Theme) -> El {
 
 fn view(form: &Form, cx: &mut Cx<Form>) -> El {
     let t = theme(cx.system_dark());
-    let mut list = col().gap(0.0).shrink_by(0.0);
+    let mut sections = col().gap(16.0).shrink_by(0.0);
     if !form.facts.is_empty() {
-        list = list.child(group("can", "Included", t)).child(facts(form, t));
+        sections = sections.child(
+            col()
+                .gap(8.0)
+                .shrink_by(0.0)
+                .child(group("can", "Included", t))
+                .child(card("facts-card", t, facts(form, t))),
+        );
     }
-    let mut first = true;
+
+    let mut extra_rows = col().shrink_by(0.0);
+    let mut extra_count = 0;
+    let mut future_rows = col().shrink_by(0.0);
+    let mut future_count = 0;
+    let mut in_future = false;
     for (i, choice) in form.options.iter().enumerate() {
+        if choice.id == "share" {
+            in_future = true;
+        }
         if !form.visible(choice) {
             continue;
         }
-        if choice.id == "share" {
-            list = list.child(group("future", "Future agents", t));
-            first = true;
-        } else if i == 0 {
-            list = list.child(group("extra", "Also allow", t));
+        if in_future {
+            if future_count > 0 {
+                future_rows = future_rows.child(rule(t));
+            }
+            future_count += 1;
+            future_rows = future_rows.child(option(form, i, t));
+        } else {
+            if extra_count > 0 {
+                extra_rows = extra_rows.child(rule(t));
+            }
+            extra_count += 1;
+            extra_rows = extra_rows.child(option(form, i, t));
         }
-        if !first {
-            list = list.child(rule(t));
-        }
-        first = false;
-        list = list.child(option(form, i, t));
     }
+    if extra_count > 0 {
+        sections = sections.child(
+            col()
+                .gap(8.0)
+                .shrink_by(0.0)
+                .child(group("extra", "Also allow", t))
+                .child(card("extra-card", t, extra_rows)),
+        );
+    }
+    if future_count > 0 {
+        sections = sections.child(
+            col()
+                .gap(8.0)
+                .shrink_by(0.0)
+                .child(group("future", "Future AI apps", t))
+                .child(card("future-card", t, future_rows)),
+        );
+    }
+
     let sharing = form.selected.contains("share");
     let shared = form
         .options
@@ -246,14 +289,15 @@ fn view(form: &Form, cx: &mut Cx<Form>) -> El {
         .role("window")
         .fill(t.bg)
         .child(header(form, t))
-        .child(scroll("review").child(list))
+        .child(scroll("review").child(sections))
         .child(rule(t))
         .child(
             row()
-                .px(22.0)
+                .px(24.0)
                 .py(14.0)
                 .center_y()
                 .gap(8.0)
+                .fill(t.card)
                 .child(
                     text(summary)
                         .font(type_::LABEL)
@@ -271,11 +315,12 @@ fn view(form: &Form, cx: &mut Cx<Form>) -> El {
                 ))
                 .child(if incomplete {
                     row()
-                        .px(11.0)
-                        .h(31.0)
+                        .px(14.0)
+                        .h(35.0)
                         .center()
-                        .radius(8.0)
+                        .radius(9.0)
                         .fill(t.control_off)
+                        .border(1.0, t.card_border)
                         .child(
                             text(form.submit.clone())
                                 .font(type_::LABEL)
@@ -296,6 +341,14 @@ fn view(form: &Form, cx: &mut Cx<Form>) -> El {
         )
 }
 
+fn on_key(_: &mut Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Escape | Key::Command('w') => tx.quit(),
+        _ => return false,
+    }
+    true
+}
+
 pub(super) fn run() {
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).is_err() {
@@ -308,7 +361,11 @@ pub(super) fn run() {
             return;
         }
     };
-    AppSpec::without_init("Hither · Review access", (540.0, 660.0), view)
-        .with_state(form)
-        .run();
+    AppSpec {
+        on_key: Some(on_key),
+        min_size: Some((440.0, 460.0)),
+        ..AppSpec::without_init("Hither · Review access", (560.0, 680.0), view)
+    }
+    .with_state(form)
+    .run();
 }

@@ -1,4 +1,4 @@
-import { asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, eq, lte, sql } from "drizzle-orm";
 
 import type { callDatabase } from "../db/call-client";
 import { eventOutbox } from "../db/call-schema";
@@ -81,7 +81,12 @@ export class EventOutbox {
         attempts: nextAttempts,
         next_attempt_at: new Date(now + delay),
       })
-      .where(eq(eventOutbox.event_key, eventKey))
+      .where(
+        and(
+          eq(eventOutbox.event_key, eventKey),
+          eq(eventOutbox.attempts, attempts)
+        )
+      )
       .run();
   }
 

@@ -223,6 +223,8 @@ function finalStatus(job: Job, reply: Reply) {
   };
 }
 
+const storingReplies = new Map<string, Promise<void>>();
+
 /** Stores a running job's final reply once. Later deliveries change nothing. */
 export async function storeReply(
   env: Env,
@@ -230,18 +232,32 @@ export async function storeReply(
   job: Job,
   reply: Reply
 ): Promise<void> {
-  if (store.get(job.id)?.status !== "running") {
-    return;
-  }
-  const finalReply = await terminalConnectionReply(env, job, reply);
-  const result = await encodeResult(env, job, finalReply);
-  const stored = result.reply
-    ? (JSON.parse(result.reply) as Reply)
-    : finalReply;
-  const { status, error } = finalStatus(job, stored);
-  const moved = store.move(job.id, "running", status, { error }, { result });
-  if (!moved && result.inR2) {
-    await env.BULK.delete(resultKey(job.id));
+  const previous = storingReplies.get(job.id);
+  const run = (async () => {
+    if (previous) {
+      await previous.catch(() => {});
+    }
+    if (store.get(job.id)?.status !== "running") {
+      return;
+    }
+    const finalReply = await terminalConnectionReply(env, job, reply);
+    const result = await encodeResult(env, job, finalReply);
+    const stored = result.reply
+      ? (JSON.parse(result.reply) as Reply)
+      : finalReply;
+    const { status, error } = finalStatus(job, stored);
+    const moved = store.move(job.id, "running", status, { error }, { result });
+    if (!moved && result.inR2 && !store.hasR2Result(job.id)) {
+      await env.BULK.delete(resultKey(job.id));
+    }
+  })();
+  storingReplies.set(job.id, run);
+  try {
+    await run;
+  } finally {
+    if (storingReplies.get(job.id) === run) {
+      storingReplies.delete(job.id);
+    }
   }
 }
 

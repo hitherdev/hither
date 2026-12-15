@@ -176,6 +176,7 @@ export const localOperations = {
         .string()
         .regex(/^hither:\/\/connect\?code=[CE]-[A-F0-9]{12}$/)
         .optional(),
+      code: z.string().max(1024).optional(),
     }),
     output: accepted,
   },

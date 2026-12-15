@@ -44,6 +44,7 @@ export async function toolResult(
         ],
       };
     }
+    const next = errorNextHint(error);
     return {
       isError: true,
       content: [
@@ -52,16 +53,29 @@ export async function toolResult(
           text: JSON.stringify({
             error: error.message,
             status: error.status,
-            next:
-              error.message === "helper_upgrade_required"
-                ? helperUpgradeNext
-                : "Call jobs with action history to inspect activity.",
+            ...(next ? { next } : {}),
             ...error.details,
           }),
         },
       ],
     };
   }
+}
+
+const historyHintErrors = new Set([
+  "outcome_unknown",
+  "device_offline",
+  "timeout",
+]);
+
+function errorNextHint(error: ApiError): string | undefined {
+  if (error.message === "helper_upgrade_required") {
+    return helperUpgradeNext;
+  }
+  if (error.status >= 500 || historyHintErrors.has(error.message)) {
+    return "Call jobs with action history to inspect activity.";
+  }
+  return undefined;
 }
 
 async function optionalCardData(env: Env, result: unknown) {

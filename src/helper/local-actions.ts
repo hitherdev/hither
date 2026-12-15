@@ -141,8 +141,8 @@ export function localControl(
         await call("/api/device/settings", input)
       ),
     status: async () => await machineStatus(state(), config),
-    "setup.connect": async ({ link }) => ({
-      accepted: link ? await acceptDeepLink(link) : await macSetup(),
+    "setup.connect": async ({ link, code }) => ({
+      accepted: link ? await acceptDeepLink(link) : await macSetup(code),
     }),
     "extensions.list": async () => ({
       connections: await listExtensions(await config()),

@@ -12,7 +12,33 @@ import type { permissionRow } from "./local-protocol";
 import { terminalQuestion, separatePermissionQuestion } from "./prompt";
 import type { Config } from "./state";
 
+const grantLocks = new Map<string, Promise<void>>();
+
 export async function changeLocalPermissions(
+  config: Config,
+  grantId: string,
+  change: (current: Permissions) => Permissions
+) {
+  const previous = grantLocks.get(grantId);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  grantLocks.set(grantId, gate);
+  if (previous) {
+    await previous;
+  }
+  try {
+    return await applyLocalPermissions(config, grantId, change);
+  } finally {
+    release();
+    if (grantLocks.get(grantId) === gate) {
+      grantLocks.delete(grantId);
+    }
+  }
+}
+
+async function applyLocalPermissions(
   config: Config,
   grantId: string,
   change: (current: Permissions) => Permissions

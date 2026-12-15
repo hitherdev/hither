@@ -13,11 +13,14 @@ import { serviceInstall } from "./service";
 import { configPath, readConfig, stateDir, baseUrl } from "./state";
 
 function parseSetupCode(value: string) {
-  const match = /^(C|E)-([A-F0-9]{12})$/.exec(value.trim().toUpperCase());
+  const normalized = value.trim().toUpperCase();
+  const match =
+    /^(C|E)-([A-F0-9]{12})$/.exec(normalized) ??
+    /(?:^|[^A-Z0-9])(C|E)-([A-F0-9]{12})(?:$|[^A-Z0-9])/.exec(normalized);
   const code = match?.[2];
   if (!match || !code) {
     throw new Error(
-      "Copy the full setup code, starting with C- or E-, from the setup page."
+      "Paste a setup code starting with C- or E- (or the full setup link)."
     );
   }
   return {

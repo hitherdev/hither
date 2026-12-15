@@ -503,7 +503,7 @@ export async function restartToUpdate(): Promise<void> {
   }
   if (!(await platform.apply())) {
     throw new Error(
-      "Hither is busy or was recently active. Wait until calls and Terminal sessions finish and Hither has been idle for five minutes, then try again."
+      "Hither is busy right now. It will update once active tasks finish."
     );
   }
 }

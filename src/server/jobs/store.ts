@@ -460,6 +460,16 @@ export class JobStore {
     );
   }
 
+  hasR2Result(id: string): boolean {
+    return (
+      this.db
+        .select({ inR2: jobResults.in_r2 })
+        .from(jobResults)
+        .where(eq(jobResults.job_id, id))
+        .get()?.inR2 === true
+    );
+  }
+
   view(id: string, agentId: string, includeReply = true): JobView | null {
     const now = Date.now();
     const job = this.ownedSummary(id, agentId);

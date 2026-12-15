@@ -39,7 +39,9 @@ export function enrollmentPresentation(
     `Account: ${consentLabel(pending.accountEmail)}`,
     `Machine: ${consentLabel(computer)}`,
     pending.requestedAccess,
-    "Account management lasts until revoked. Existing agents keep their access and expiry. The account can reduce access from its dashboard. More access requires approval here.",
+    "• Account management lasts until you revoke it.",
+    "• Existing AI apps keep their current access and expiry.",
+    "• This account can reduce access from its dashboard; raising access always requires approval here.",
   ].join("\n");
 }
 export async function approvePresentation(

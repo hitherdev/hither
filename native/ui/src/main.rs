@@ -35,7 +35,16 @@ fn display_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    *c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
         .collect();
     let words: Vec<&str> = cleaned.split_whitespace().collect();
     let joined = if words.is_empty() {
@@ -51,11 +60,19 @@ fn display_name(name: &str) -> String {
     short
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct Notice {
+    tone: String,
+    text: String,
+}
+
 /// Everything the window and tray show. The helper builds it; nothing here is a decision.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct View {
     machine: String,
+    version: Option<String>,
     status: String,
     online: bool,
     checking_agents: bool,
@@ -63,6 +80,8 @@ struct View {
     /// The agent holding the desktop, which puts Stop first.
     controller: Option<String>,
     desktop_paused: bool,
+    pending: Vec<String>,
+    notice: Option<Notice>,
     attention: Vec<Item>,
     agents: Vec<Item>,
     commands: Vec<Item>,
@@ -79,6 +98,7 @@ struct Item {
     id: String,
     title: String,
     detail: String,
+    summary: String,
     actions: Vec<Action>,
     diagnostic: bool,
     icon: String,
@@ -96,6 +116,7 @@ struct Action {
     checked: Option<bool>,
     id: String,
     label: String,
+    detail: String,
     icon: String,
 }
 
@@ -142,7 +163,7 @@ fn indicator(s: &Indicator, cx: &mut Cx<Indicator>) -> El {
         .border(1.0, t.card_border)
         // The label gives up width, never the Stop button: a long agent name truncates.
         .child(
-            text(format!("Desktop control · {agent}"))
+            text(format!("Screen control · {agent}"))
                 .key("indicator-text")
                 .font(type_::LABEL)
                 .color(t.text)
@@ -191,7 +212,7 @@ fn tray_menu(v: &View) -> Vec<TrayItem> {
         ));
         items.push(TrayItem::Separator);
     } else if v.desktop_paused {
-        items.push(TrayItem::action("resume", "Resume desktop control"));
+        items.push(TrayItem::action("resume", "Resume screen control"));
         items.push(TrayItem::Separator);
     }
     items.push(TrayItem::action(
@@ -204,10 +225,10 @@ fn tray_menu(v: &View) -> Vec<TrayItem> {
     ));
     items.push(TrayItem::action("open", "Open Hither"));
     if let Some(browser) = &v.browser {
-        items.push(TrayItem::action("open-browser", "Open agent browser"));
+        items.push(TrayItem::action("open-browser", "Open AI browser"));
         // The person holds the agent browser: handing it back is one click away.
         if browser.actions.iter().any(|a| a.id == "browser:return") {
-            items.push(TrayItem::action("return-browser", "Return agent browser"));
+            items.push(TrayItem::action("return-browser", "Hand browser back to AI"));
         }
     }
     items.push(TrayItem::Separator);
@@ -249,7 +270,7 @@ fn apply(
         tray.set_menu(tray_menu(&view));
         tray.set_tooltip(match &controller {
             Some(agent) => format!(
-                "Hither · {} is controlling the desktop",
+                "Hither · {} is controlling your screen",
                 display_name(agent)
             ),
             None => format!("Hither · {}", view.status),
@@ -278,8 +299,8 @@ fn main() {
     }
     let mut app = App::new(rune::AppSpec::<Home> {
         on_key: Some(on_key),
-        min_size: Some((420.0, 400.0)),
-        ..rune::AppSpec::new("Hither", (780.0, 660.0), Home::default, view)
+        min_size: Some((440.0, 420.0)),
+        ..rune::AppSpec::new("Hither", (820.0, 680.0), Home::default, view)
     })
     .keep_running()
     .release_gpu_when_closed()
@@ -377,7 +398,7 @@ mod tests {
         assert!(!ids(&view).contains(&"return-browser".to_owned()));
         view.browser.as_mut().unwrap().actions.push(Action {
             id: "browser:return".into(),
-            label: "Return control".into(),
+            label: "Hand back to AI".into(),
             ..Action::default()
         });
         assert!(ids(&view).contains(&"return-browser".to_owned()));
@@ -395,5 +416,40 @@ mod tests {
         let shown = display_name(long);
         assert_eq!(shown.chars().count(), NAME_CHARS);
         assert!(shown.ends_with('…'));
+    }
+
+    #[test]
+    fn transient_disconnect_preserves_open_agent_page() {
+        let mut h = Home::default();
+        let online_view = View {
+            online: true,
+            agents: vec![Item {
+                id: "agent-a".into(),
+                title: "Claude".into(),
+                ..Item::default()
+            }],
+            ..View::default()
+        };
+        h.update(online_view);
+        h.open_agent("agent-a");
+        assert!(h.is_viewing_agent("agent-a"));
+
+        // Brief offline blip with empty agents must not evict the page.
+        h.update(View {
+            online: false,
+            agents: vec![],
+            ..View::default()
+        });
+        assert!(h.is_viewing_agent("agent-a"));
+
+        // Confirmed online refresh without the agent returns to Overview.
+        h.update(View {
+            online: true,
+            checking_agents: false,
+            agents_failed: false,
+            agents: vec![],
+            ..View::default()
+        });
+        assert!(!h.is_viewing_agent("agent-a"));
     }
 }

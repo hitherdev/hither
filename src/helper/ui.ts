@@ -56,11 +56,16 @@ const noUi: UiHandle = {
   open() {},
 };
 type Connection = LocalOutput<"connections.list">["connections"][number];
+interface Notice {
+  tone: "info" | "success" | "error";
+  text: string;
+}
 interface Action {
   icon?: string;
   checked?: boolean;
   id: string;
   label: string;
+  detail?: string;
 }
 interface Item {
   icon?: string;
@@ -68,6 +73,7 @@ interface Item {
   id: string;
   title: string;
   detail?: string;
+  summary?: string;
   diagnostic?: boolean;
   source?: string;
   sourceIcon?: string;
@@ -78,7 +84,15 @@ const incoming = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready"), protocol: z.literal(1) }),
   z.object({
     type: z.literal("intent"),
-    intent: z.enum(["stop", "resume", "action", "open-browser", "quit"]),
+    intent: z.enum([
+      "stop",
+      "resume",
+      "action",
+      "open-browser",
+      "setup-code",
+      "dismiss-notice",
+      "quit",
+    ]),
     target: z.string().max(8192).optional(),
   }),
   z.object({ type: z.literal("indicator"), visible: z.boolean() }),
@@ -119,6 +133,7 @@ export function startUi(
   }
   let child: ChildProcess | undefined;
   let ready = false;
+  let windowOpen = false;
   let trayShown = false;
   let overlayAvailable: boolean | undefined;
   let restarts = 0;
@@ -127,6 +142,7 @@ export function startUi(
   let rendered = "";
   let machineName = config.name;
   let connections: Connection[] = [];
+  let loadingAgents = true;
   let agentsFailed = false;
   let notifyAgents: boolean | undefined;
   let account: LocalOutput<"connections.list">["account"] = null;
@@ -134,6 +150,8 @@ export function startUi(
   let privacy: LocalOutput<"privacy.status"> = [];
   let browser: Item | undefined;
   let mcp: Item[] = [];
+  let notice: Notice | null = null;
+  const pendingActions = new Set<string>();
   let update: Pick<LocalOutput<"status">, "updateStaged" | "appVersion"> = {
     updateStaged: false,
     appVersion: null,
@@ -141,6 +159,9 @@ export function startUi(
   let remoteRead: Promise<void> | undefined;
   let remoteAgain = false;
   let remoteAt = 0;
+  let localRead: Promise<void> | undefined;
+  let localAgain = false;
+  let localGen = 0;
 
   const send = (message: unknown) => {
     if (child?.stdin?.writable) {
@@ -167,18 +188,22 @@ export function startUi(
     const online = status.state === "connected";
     return {
       machine: consentLabel(machineName),
+      version: update.appVersion,
       agentsFailed,
-      checkingAgents: remoteAt === 0,
+      checkingAgents: online && loadingAgents,
       status: stateLabel(status.state),
       online,
       controller: displayLabel(desktopController()?.name, 40),
       desktopPaused: desktopPaused(),
+      pending: [...pendingActions],
+      notice,
       attention: [
         ...stateItems(status.state, update.updateStaged),
         ...(online ? extensions.map(extensionItem) : []),
         ...privacyItems(privacy),
       ],
-      agents: online ? connections.map(agentItem) : [],
+      // Preserve last-known agents across brief disconnects so the open page stays intact.
+      agents: connections.map(agentItem),
       commands: commandItems(connections),
       browser: browser ?? null,
       mcp,
@@ -199,6 +224,18 @@ export function startUi(
     }
   };
 
+  async function surfaceNotice(
+    tone: Notice["tone"],
+    text: string
+  ): Promise<void> {
+    if (windowOpen && ready) {
+      notice = { tone, text };
+      render();
+      return;
+    }
+    await notify(text);
+  }
+
   async function readRemote(): Promise<void> {
     const [list, pending, current] = await Promise.allSettled([
       dispatch("connections.list", {}),
@@ -209,6 +246,7 @@ export function startUi(
     if (status.state !== "connected") {
       return;
     }
+    loadingAgents = false;
     agentsFailed = list.status === "rejected";
     if (list.status === "fulfilled") {
       ({ connections, notifyAgents, account } = list.value);
@@ -226,7 +264,9 @@ export function startUi(
       machineName = current.value.name;
       update = current.value;
     }
-    remoteAt = list.status === "fulfilled" ? Date.now() : 0;
+    if (list.status === "fulfilled") {
+      remoteAt = Date.now();
+    }
     render();
   }
   /** Reads remote rows once; a change during a read queues one more read. */
@@ -239,8 +279,13 @@ export function startUi(
       remoteAgain = true;
       return;
     }
+    if (remoteAt === 0 && !agentsFailed) {
+      loadingAgents = true;
+      render();
+    }
     remoteRead = readRemote()
       .catch((error: unknown) => {
+        loadingAgents = false;
         console.error("ui_refresh_failed", error);
       })
       .finally(() => {
@@ -251,8 +296,9 @@ export function startUi(
         }
       });
   };
-  /** Reads local readiness on open; opening never installs or prompts. */
-  async function readLocal(): Promise<void> {
+  /** Reads local readiness once, discarding stale overlapping results. */
+  async function runLocal(): Promise<void> {
+    const gen = ++localGen;
     const [nextPrivacy, menu, current, servers] = await Promise.allSettled([
       dispatch("privacy.status", {}),
       dispatch("browser.menu", {}),
@@ -260,6 +306,9 @@ export function startUi(
       // Reads configuration files only; starts and contacts no server.
       dispatch("mcp.list", {}),
     ]);
+    if (gen !== localGen) {
+      return;
+    }
     if (servers.status === "fulfilled") {
       mcp = servers.value.map(mcpItem);
     }
@@ -273,6 +322,25 @@ export function startUi(
     }
     render();
   }
+  async function readLocal(): Promise<void> {
+    if (localRead) {
+      localAgain = true;
+      await localRead;
+      return;
+    }
+    localRead = runLocal()
+      .catch((error: unknown) => {
+        console.error("ui_refresh_failed", error);
+      })
+      .finally(() => {
+        localRead = undefined;
+        if (localAgain) {
+          localAgain = false;
+          void readLocal();
+        }
+      });
+    await localRead;
+  }
   const setBrowser = (menu: LocalOutput<"browser.menu">) => {
     browser = browserItem(menu);
   };
@@ -285,16 +353,14 @@ export function startUi(
   const privacyWatcher = new PrivacyWatcher({
     readStatus: async () => await dispatch("privacy.status", {}),
     onChange: () => {
-      readLocal().catch((error: unknown) => {
-        console.error("ui_refresh_failed", error);
-      });
+      void readLocal();
     },
     onGranted: (row) => {
       const hint =
         row.permission === "screen_recording"
-          ? " If screenshots still fail, quit and reopen Hither."
+          ? " If screenshots still fail, quit and reopen Hither so macOS applies it."
           : "";
-      notify(`${row.title} permission granted.${hint}`).catch(
+      surfaceNotice("success", `${row.title} enabled.${hint}`).catch(
         (error: unknown) => {
           console.error("privacy_grant_notice_failed", error);
         }
@@ -312,6 +378,7 @@ export function startUi(
 
   function launch(): void {
     ready = false;
+    windowOpen = false;
     trayShown = false;
     overlayAvailable = undefined;
     rendered = "";
@@ -334,6 +401,7 @@ export function startUi(
       }
       child = undefined;
       ready = false;
+      windowOpen = false;
       // Without the UI nobody can see or stop desktop control.
       if (desktopController()) {
         stopNow();
@@ -370,9 +438,7 @@ export function startUi(
     } else if (message.type === "ready") {
       ready = true;
       render();
-      readLocal().catch((error: unknown) => {
-        console.error("ui_refresh_failed", error);
-      });
+      void readLocal();
       remote();
     } else if (message.type === "tray") {
       trayShown = message.shown;
@@ -385,6 +451,8 @@ export function startUi(
         wake();
       }
       indicatorChanged();
+    } else if (message.type === "closed") {
+      windowOpen = false;
     }
   }
 
@@ -394,19 +462,51 @@ export function startUi(
       stopNow();
       return;
     }
-    intent(name, target)
-      .catch(async (error: unknown) => {
-        if (
-          error instanceof Error &&
-          error.message === "local_approval_denied"
-        ) {
-          return;
+    if (name === "dismiss-notice") {
+      notice = null;
+      render();
+      return;
+    }
+    const pendingKey =
+      name === "action" && target
+        ? target
+        : name === "setup-code"
+          ? "setup-code"
+          : undefined;
+    if (pendingKey && pendingActions.has(pendingKey)) {
+      return;
+    }
+    if (pendingKey) {
+      pendingActions.add(pendingKey);
+      notice = null;
+      render();
+    }
+    void runIntent(name, target, pendingKey);
+  }
+
+  async function runIntent(
+    name: string,
+    target: string | undefined,
+    pendingKey: string | undefined
+  ): Promise<void> {
+    try {
+      await intent(name, target);
+    } catch (error: unknown) {
+      if (
+        !(error instanceof Error && error.message === "local_approval_denied")
+      ) {
+        try {
+          await surfaceNotice("error", humanError(error, false));
+        } catch (noticeError: unknown) {
+          console.error("ui_action_failed", noticeError);
         }
-        await notify(humanError(error, false));
-      })
-      .catch((error: unknown) => {
-        console.error("ui_action_failed", error);
-      });
+      }
+    } finally {
+      if (pendingKey) {
+        pendingActions.delete(pendingKey);
+        render();
+      }
+    }
   }
 
   async function intent(name: string, target?: string): Promise<void> {
@@ -423,23 +523,44 @@ export function startUi(
       await dispatch("browser.control", { action: "open" });
       return;
     }
-    if (name === "action" && target) {
-      if (target === "refresh") {
+    if (name === "setup-code" && target) {
+      const { accepted } = await dispatch("setup.connect", { code: target });
+      if (accepted) {
         remote();
-        return;
+        await surfaceNotice("success", "Connected. Your AI app is ready.");
       }
-      try {
-        await clicked(config, dispatch, target, (permission) => {
+      return;
+    }
+    if (name === "action" && target) {
+      await runAction(target);
+    }
+  }
+
+  async function runAction(target: string): Promise<void> {
+    if (target === "refresh") {
+      agentsFailed = false;
+      loadingAgents = true;
+      render();
+      remote();
+      return;
+    }
+    try {
+      await clicked(
+        config,
+        dispatch,
+        target,
+        (permission) => {
           if (platform() === "darwin") {
             privacyWatcher.watch(permission);
           }
-        });
-      } finally {
-        if (target.startsWith("mcp:") || target.startsWith("browser:")) {
-          await readLocal();
-        } else {
-          remote();
-        }
+        },
+        surfaceNotice
+      );
+    } finally {
+      if (refreshesLocal(target)) {
+        await readLocal();
+      } else if (refreshesRemote(target)) {
+        remote();
       }
     }
   }
@@ -459,23 +580,43 @@ export function startUi(
       render();
     },
     open() {
+      windowOpen = true;
       if (Date.now() - remoteAt > 60_000) {
         remote();
       }
-      readLocal().catch((error: unknown) => {
-        console.error("ui_refresh_failed", error);
-      });
+      void readLocal();
       send({ type: "open" });
     },
   };
   return handle;
 }
 
+function refreshesLocal(target: string): boolean {
+  return (
+    target.startsWith("mcp:") ||
+    target.startsWith("browser:") ||
+    target.startsWith("privacy:")
+  );
+}
+
+function refreshesRemote(target: string): boolean {
+  return (
+    target === "reconnect" ||
+    target === "setup" ||
+    target === "sharing-change" ||
+    target === "sharing-stop" ||
+    target.startsWith("permission:") ||
+    target.startsWith("extend:") ||
+    target.startsWith("remove:") ||
+    target.startsWith("notify-agents:")
+  );
+}
+
 function stateLabel(state: UiStatus["state"]): string {
   return {
     connected: "Online",
     connecting: "Connecting…",
-    offline: "Offline. Reconnecting…",
+    offline: "Reconnecting…",
     update_required: "Update required",
     stopped: "Offline",
     unpaired: "Not set up",
@@ -487,20 +628,24 @@ function stateItems(state: UiStatus["state"], staged: boolean): Item[] {
   if (state === "offline") {
     items.push({
       id: "offline",
-      title: "Hither is offline",
+      title: "Hither is reconnecting",
+      detail:
+        "Your machine is temporarily offline. Changes sync once back online.",
       actions: [{ id: "reconnect", label: "Reconnect now" }],
     });
   }
   if (staged) {
     items.push({
       id: "update",
-      title: "An update is ready",
+      title: "Update ready",
+      detail: "Restart Hither to finish installing the latest version.",
       actions: [{ id: "update-restart", label: "Restart to update" }],
     });
   } else if (state === "update_required") {
     items.push({
       id: "update",
-      title: "Hither needs an update",
+      title: "Update required",
+      detail: "Install the latest Hither helper to reconnect.",
       actions: [{ id: "update-check", label: "Check for updates" }],
     });
   }
@@ -511,14 +656,15 @@ function extensionItem(connection: ExtensionConnection): Item {
   return {
     id: `extend-${connection.connectionId}`,
     title: extensionText(connection),
+    detail: "Choose whether this AI app should keep access without expiring.",
     actions: [
       {
         id: `extend:allow:${connection.connectionId}`,
-        label: "Allow lasting access",
+        label: "Allow always",
       },
       ...(connection.requestedAt === null
         ? []
-        : [{ id: `extend:deny:${connection.connectionId}`, label: "No" }]),
+        : [{ id: `extend:deny:${connection.connectionId}`, label: "Decline" }]),
     ],
   };
 }
@@ -532,20 +678,27 @@ function privacyItems(rows: LocalOutput<"privacy.status">): Item[] {
     )
     .map((row) => ({
       id: `privacy-${row.permission}`,
-      title: `${row.title} is off`,
+      title:
+        row.state === "unknown"
+          ? `Couldn’t check ${row.title}`
+          : `${row.title} is off`,
+      detail:
+        row.state === "unknown"
+          ? "Open System Settings to verify Hither is enabled."
+          : "Enable this in System Settings so AI apps can use it when allowed.",
       actions: [{ id: `privacy:${row.permission}`, label: "Open settings" }],
     }));
 }
 
 const mcpDetail: Record<LocalOutput<"mcp.list">[number]["state"], string> = {
-  ready: "Agents with MCP access can use it",
-  off: "Off in Hither",
-  disabled_in_source: "Switched off in its app",
-  needs_selection: "Approval needed",
-  reconfirm: "Sign-in changed · approve again",
-  missing_command: "Command missing",
-  unsupported: "Connection type not supported",
-  malformed: "Check the settings in the source app",
+  ready: "",
+  off: "Off",
+  disabled_in_source: "Turned off in its app",
+  needs_selection: "Needs approval",
+  reconfirm: "Sign-in changed · allow again",
+  missing_command: "Command not found",
+  unsupported: "Not supported yet",
+  malformed: "Check settings in its app",
   project_scoped: "Project only",
 };
 
@@ -580,7 +733,7 @@ function mcpItem(row: LocalOutput<"mcp.list">[number]): Item {
     ),
     source: found,
     sourceIcon: agentIcon(found),
-    detail: row.state === "ready" ? "" : mcpDetail[row.state],
+    detail: mcpDetail[row.state],
     actions,
   };
 }
@@ -590,12 +743,33 @@ function agentItem(connection: Connection): Item {
     id: connection.grantId,
     title: consentLabel(connection.agentName),
     icon: agentIcon(connection.agentName),
+    summary: capabilitySummary(connection.permissions),
     detail: accessSummary(connection),
     ...(connection.mcpServers
       ? { toolIds: connection.mcpServers.map((id) => `mcp-${id}`) }
       : {}),
     actions: agentActions(connection),
   };
+}
+
+function capabilitySummary(p: Connection["permissions"]): string {
+  const active: string[] = [];
+  if (p.read !== "off" || p.write !== "off") {
+    active.push("Files");
+  }
+  if (p.terminal !== "off") {
+    active.push("Terminal");
+  }
+  if (p.browser) {
+    active.push("Browser");
+  }
+  if (p.mcp) {
+    active.push("Tools");
+  }
+  if (p.desktop) {
+    active.push("Screen");
+  }
+  return active.length > 0 ? active.join(" · ") : "No access enabled";
 }
 
 /** Running Terminal sessions are local facts: shown with no network read. */
@@ -605,10 +779,10 @@ function commandItems(connections: Connection[]): Item[] {
     .map((session) => ({
       id: session.id,
       title: commandLabel(session.command),
-      detail: consentLabel(
+      detail: `Started by ${consentLabel(
         connections.find((c) => c.grantId === session.authority)?.agentName ??
-          "Agent"
-      ),
+          "AI app"
+      )}`,
       actions: [{ id: `kill:${session.id}`, label: "Stop command" }],
     }));
 }
@@ -618,45 +792,78 @@ function settingsActions(
   notifyAgents: boolean | undefined,
   account: LocalOutput<"connections.list">["account"]
 ): Action[] {
-  const actions: Action[] = [
-    { id: "setup", label: "Enter setup code" },
-    { id: "dashboard", label: "Open dashboard" },
-    { id: "connect", label: "How to connect an AI app" },
-  ];
+  const actions: Action[] = [];
+  if (notifyAgents !== undefined) {
+    actions.push({
+      id: `notify-agents:${notifyAgents ? "off" : "on"}`,
+      label: "Notify AI apps",
+      detail: "Let connected apps know when this machine comes online",
+      checked: notifyAgents,
+    });
+  }
   // What the managing account may give other agents; asked here, item by item.
   if (account) {
     actions.push({
       id: "sharing-change",
-      label: `Change what ${displayLabel(account.email, 40)} can share`,
+      label: "Manage remote sharing",
+      detail: `Control what ${displayLabel(account.email, 40)} can share with AI apps`,
     });
     if (account.sharing) {
-      actions.push({ id: "sharing-stop", label: "Stop remote approvals" });
+      actions.push({
+        id: "sharing-stop",
+        label: "Stop remote approvals",
+        detail: "Require local approval on this machine for every new app",
+      });
     }
   }
   if (version !== null) {
     actions.push({
       id: "update-check",
-      label: `Check for updates (${version})`,
+      label: "Check for updates",
+      detail: `Version ${version}`,
     });
   }
-  if (notifyAgents !== undefined) {
-    actions.push({
-      id: `notify-agents:${notifyAgents ? "off" : "on"}`,
-      label: notifyAgents ? "Stop notifying agents" : "Notify agents",
-    });
-  }
+  actions.push(
+    {
+      id: "dashboard",
+      label: "Open web dashboard",
+      detail: "Manage folders, activity, and account settings",
+    },
+    {
+      id: "connect",
+      label: "Setup guide",
+      detail: "See how to connect Claude, ChatGPT, Cursor, and more",
+    }
+  );
   return actions;
 }
 
 function accessSummary(connection: Connection): string {
   const details: string[] = [];
-  if (connection.expiresAt !== null) {
-    details.push(`Until ${new Date(connection.expiresAt).toLocaleString()}`);
+  if (connection.expiresAt === null) {
+    details.push("Lasting access");
+  } else {
+    details.push(`Expires ${formatExpiry(connection.expiresAt)}`);
   }
   if (connection.grantedBy) {
     details.push(`Shared by ${consentLabel(connection.grantedBy)}`);
   }
   return details.join(" · ");
+}
+
+function formatExpiry(timestamp: number): string {
+  const date = new Date(timestamp);
+  const diffMs = timestamp - Date.now();
+  if (diffMs > 0 && diffMs < 60 * 60_000) {
+    const mins = Math.max(1, Math.round(diffMs / 60_000));
+    return `in ${mins} min`;
+  }
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function agentActions(connection: Connection): Action[] {
@@ -668,7 +875,7 @@ function agentActions(connection: Connection): Action[] {
     mcp: p.mcp,
     desktop: p.desktop,
   };
-  const labels = permissionLabels(p);
+  const copy = permissionCopy(p);
   // Show the current scope when on and the scope the switch would enable when off.
   const toggles = (Object.keys(on) as (keyof typeof on)[])
     .filter(
@@ -680,7 +887,8 @@ function agentActions(connection: Connection): Action[] {
     )
     .map((row) => ({
       id: `permission:${row}:${connection.grantId}:${on[row] ? "off" : "on"}`,
-      label: labels[row],
+      label: copy[row].label,
+      detail: copy[row].detail,
       checked: on[row],
       icon: {
         files: "ui-folder",
@@ -692,8 +900,12 @@ function agentActions(connection: Connection): Action[] {
     }));
   return [
     ...toggles,
-    { id: `access:${connection.grantId}`, label: "Folder settings…" },
-    { id: `remove:${connection.grantId}`, label: "Remove access…" },
+    {
+      id: `access:${connection.grantId}`,
+      label: "Folder rules",
+      detail: "Choose allowed and blocked folders on the web dashboard",
+    },
+    { id: `remove:${connection.grantId}`, label: "Remove access" },
   ];
 }
 
@@ -720,7 +932,7 @@ function browserItem(menu: LocalOutput<"browser.menu">): Item {
   );
   return {
     id: "browser",
-    title: consentLabel(summary?.title ?? "Agent browser"),
+    title: consentLabel(summary?.title ?? "AI browser"),
     icon: summary?.icon,
     ...(facts.length > 0
       ? {
@@ -756,20 +968,28 @@ function commandLabel(command: string): string {
 }
 
 type Click = (id: string) => Promise<unknown>;
+type SurfaceNotice = (tone: Notice["tone"], text: string) => Promise<void>;
 
 /** Each tray or window action id maps to one local operation. */
 function clickHandlers(
   config: Config,
   dispatch: LocalDispatch,
-  onWatchPrivacy: (permission: z.infer<typeof privacyPermissionSchema>) => void
+  onWatchPrivacy: (permission: z.infer<typeof privacyPermissionSchema>) => void,
+  onNotice: SurfaceNotice
 ): [string, Click][] {
   const open = (path: string) => async () => {
     openUrl(`${config.url}${path}`);
   };
   return [
     ["reconnect", async () => await dispatch("connection.reconnect", {})],
-    ["update-check", async () => await updateClicked(dispatch, false)],
-    ["update-restart", async () => await updateClicked(dispatch, true)],
+    [
+      "update-check",
+      async () => await updateClicked(dispatch, false, onNotice),
+    ],
+    [
+      "update-restart",
+      async () => await updateClicked(dispatch, true, onNotice),
+    ],
     ["dashboard", open("/dashboard")],
     ["sharing-change", async () => await dispatch("sharing.change", {})],
     ["sharing-stop", async () => await dispatch("sharing.stop", {})],
@@ -863,11 +1083,15 @@ async function clicked(
   config: Config,
   dispatch: LocalDispatch,
   id: string,
-  onWatchPrivacy: (permission: z.infer<typeof privacyPermissionSchema>) => void
+  onWatchPrivacy: (permission: z.infer<typeof privacyPermissionSchema>) => void,
+  onNotice: SurfaceNotice
 ): Promise<void> {
-  const handler = clickHandlers(config, dispatch, onWatchPrivacy).find(
-    ([key]) => (key.endsWith(":") ? id.startsWith(key) : id === key)
-  );
+  const handler = clickHandlers(
+    config,
+    dispatch,
+    onWatchPrivacy,
+    onNotice
+  ).find(([key]) => (key.endsWith(":") ? id.startsWith(key) : id === key));
   if (!handler) {
     throw new Error("ui_action_unknown");
   }
@@ -907,34 +1131,61 @@ function openUrl(url: string): void {
 
 async function updateClicked(
   dispatch: LocalDispatch,
-  restart: boolean
+  restart: boolean,
+  onNotice: SurfaceNotice
 ): Promise<void> {
   if (restart) {
     await dispatch("update.restart", {});
     return;
   }
   const result = await dispatch("update.check", {});
-  const notices = {
-    current: "Hither is up to date",
-    ready: "Update ready, choose Restart to update",
-    busy: "Hither is busy. Wait until calls and Terminal sessions finish and Hither has been idle for five minutes, then check again.",
-    scheduled: "The next update check is scheduled. Try again later.",
-  };
-  await notify(notices[result]);
+  const notices: Record<typeof result, { tone: Notice["tone"]; text: string }> =
+    {
+      current: { tone: "success", text: "You’re up to date." },
+      ready: {
+        tone: "info",
+        text: "Update ready. Restart Hither to install.",
+      },
+      busy: {
+        tone: "info",
+        text: "Hither is busy right now. It will update once active tasks finish.",
+      },
+      scheduled: {
+        tone: "info",
+        text: "Update check scheduled. Try again in a moment.",
+      },
+    };
+  const notice = notices[result];
+  await onNotice(notice.tone, notice.text);
 }
 
-function permissionLabels(p: Connection["permissions"]) {
+function permissionCopy(p: Connection["permissions"]) {
   return {
-    files:
-      p.read !== "off" && p.write === "off"
-        ? "Read files"
-        : "Read and edit files",
-    terminal:
-      p.terminal === "full" || platform() === "win32"
-        ? "Run any command"
-        : "Run limited commands",
-    browser: "Use the AI browser and its sign-ins",
-    mcp: "Use tools with saved sign-ins",
-    desktop: "See the screen and control apps",
+    files: {
+      label: "Files",
+      detail:
+        p.read !== "off" && p.write === "off"
+          ? "Read files on this machine"
+          : "Read and edit files on this machine",
+    },
+    terminal: {
+      label: "Terminal",
+      detail:
+        p.terminal === "full" || platform() === "win32"
+          ? "Run any command as your user"
+          : "Run commands inside the safety sandbox",
+    },
+    browser: {
+      label: "Browser",
+      detail: "Browse the web with the AI browser",
+    },
+    mcp: {
+      label: "Tools",
+      detail: "Use enabled app tools with their saved sign-ins",
+    },
+    desktop: {
+      label: "Screen control",
+      detail: "View your screen and operate apps",
+    },
   };
 }
