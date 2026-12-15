@@ -1,17 +1,15 @@
-import { Download, Monitor, BookOpen } from "lucide-react";
+import { Monitor, BookOpen } from "lucide-react";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { setupCommands } from "../../src/server/setup-commands";
 import { agentGuides, guideHeading, resolveDoc } from "../lib/agent-docs";
 import type { ConsoleData } from "../lib/console-client";
 import { useVisitor } from "../lib/visitor";
 import { PageTitle, consoleText } from "./console-common";
 import type { Pane } from "./device-console";
 import { EnrollComputer } from "./enroll-computer";
-import { PlatformCommand } from "./platform-command";
 import { Button } from "./ui/button";
 import {
   Card,
@@ -30,7 +28,6 @@ export function HelperPane({
   signedIn: boolean;
   signIn: () => void;
 }) {
-  const { origin } = useVisitor();
   return (
     <section>
       <PageTitle
@@ -54,57 +51,14 @@ export function HelperPane({
         </CardHeader>
         <CardContent>
           <p className={consoleText}>
-            Approve account management in your computer's terminal. Existing
-            agent connections are kept.
+            Approve it on that computer. Agents already connected stay
+            connected.
           </p>
           {signedIn ? (
             <EnrollComputer data={data} />
           ) : (
             <Button onClick={signIn}>Sign in to add a computer</Button>
           )}
-        </CardContent>
-      </Card>
-      <Card className="mb-[18px] max-w-[900px] gap-[18px]">
-        <CardHeader className="flex items-start gap-3.5">
-          <Download className="text-primary mt-0.5 shrink-0" />
-          <div>
-            <CardTitle
-              asChild
-              className="mb-1.5 font-sans text-[1rem] leading-[1.4]"
-            >
-              <h2>Install without an account</h2>
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Install now and connect an agent later.
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-wrap gap-2.5">
-            <Button asChild>
-              <a href="/client.command" download>
-                <Download />
-                Download for Mac
-              </a>
-            </Button>
-            <Button asChild variant="outline">
-              <a href="/client.sh" download>
-                <Download />
-                Download for Linux
-              </a>
-            </Button>
-          </div>
-          <p className="text-muted-foreground my-3 max-w-[76ch] text-[0.75rem] leading-[1.6]">
-            On Mac, run{" "}
-            <code className="text-[0.75rem]">
-              bash ~/Downloads/hither.command
-            </code>
-            . The helper needs no Node or other runtime.
-          </p>
-          <PlatformCommand
-            command={setupCommands(origin).installCommand}
-            windowsCommand={setupCommands(origin).windowsInstallCommand}
-          />
         </CardContent>
       </Card>
     </section>

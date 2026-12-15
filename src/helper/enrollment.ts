@@ -110,21 +110,27 @@ async function recordApproved(
   });
 }
 
-export async function pair(code: string, gui = false): Promise<void> {
-  if (!code) {
-    throw new Error("pairing_code_required");
-  }
+/** This machine's saved pairing, whose token only its own service may see. */
+async function pairedMachine(): Promise<Config | null> {
   const existing = existsSync(configPath) ? await readConfig() : null;
-  const name = existing?.name ?? hostname();
-  const pending = await api("/api/pairings/inspect", null, {
-    code,
-    platform: process.platform,
-  });
   if (existing && existing.url !== baseUrl) {
     throw new Error(
       "device_paired_to_different_service_use_separate_state_directory"
     );
   }
+  return existing;
+}
+
+export async function pair(code: string, gui = false): Promise<void> {
+  if (!code) {
+    throw new Error("pairing_code_required");
+  }
+  const existing = await pairedMachine();
+  const name = existing?.name ?? hostname();
+  const pending = await api("/api/pairings/inspect", existing?.token ?? null, {
+    code,
+    platform: process.platform,
+  });
   const decision = await reviewPair(pending, existing, name, gui);
   if (!decision) {
     await api("/api/pairings/deny", null, { code });

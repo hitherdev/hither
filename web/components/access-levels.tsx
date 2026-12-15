@@ -95,10 +95,10 @@ function listPhrase(parts: string[]) {
 
 function levelDetail(level: Level, { requested, current }: Context): string {
   if (level === "look") {
-    return "Read files on this computer. It can’t change anything, run commands or open a browser.";
+    return "Read files. Nothing else.";
   }
   if (level === "custom") {
-    return "Pick files, Terminal, browser and other tools yourself.";
+    return "Pick each one yourself.";
   }
   const saves = levelPermissions("work", {
     requested,
@@ -118,7 +118,7 @@ function levelDetail(level: Level, { requested, current }: Context): string {
     ...(current.desktop ? ["control of your screen and apps"] : []),
     ...(current.mcp ? ["the MCP servers from your other AI apps"] : []),
   ];
-  return `Everything above, plus ${extra.join(", plus ")}. These run outside the sandbox, and your computer asks you about each one.`;
+  return `Everything above, plus ${extra.join(", plus ")}. These run outside the sandbox. Your computer asks about each one.`;
 }
 
 const levelIcons: Record<Level, ReactNode> = {
@@ -281,7 +281,7 @@ export function AccessLevels({
     }
   }
   return (
-    <section className="mb-7" aria-labelledby="level-heading">
+    <section aria-labelledby="level-heading">
       <h2 id="level-heading" className="mb-3 font-sans text-base font-semibold">
         What it may do
       </h2>

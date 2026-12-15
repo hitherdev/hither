@@ -148,7 +148,10 @@ try {
   const parsed = JSON.parse(genuine);
   latest = JSON.stringify({
     ...parsed,
-    manifest: parsed.manifest.replace(/"sha256":"[0-9a-f]/, '"sha256":"f'),
+    manifest: parsed.manifest.replace(
+      /"sha256":"([0-9a-f])/,
+      (_, digit) => `"sha256":"${digit === "0" ? "1" : "0"}`
+    ),
   });
   helper = spawn(join(root(), "current/hither"), ["run"], {
     env: { ...env, HITHER_SERVICE_MANAGED: "1" },
@@ -198,8 +201,60 @@ try {
     await readFile(join(state, "update-result.json"), "utf-8"),
     /rolled_back/
   );
+  // Reinstalling over a live older helper that no service manages, with an
+  // automatic update still unsettled: the new release must end up running.
+  await writeFile(
+    join(state, "device.json"),
+    JSON.stringify({ url: origin, deviceId: "d", name: "Old", token: "t" })
+  );
+  helper = spawn(join(root(), "current/hither"), ["run"], {
+    env,
+    stdio: "ignore",
+  });
+  const status = async () => JSON.parse(await cli(["status"]));
+  const answers = async (version) => {
+    for (let i = 0; i < 100; i++) {
+      const current = await status().catch(() => null);
+      if (current?.appVersion === version && current.pid) {
+        return current;
+      }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error(`Hither ${version} never answered`);
+  };
+  const old = await answers("1.0.0");
+  await writeFile(
+    join(state, "update-pending.json"),
+    JSON.stringify({ previous: "1.0.0", next: "1.0.1", attempted: true })
+  );
+  // Only the service manager is a stand-in: it starts what the unit names.
+  const shims = join(directory, "shims");
+  await mkdir(shims);
+  await writeFile(
+    join(shims, "systemctl"),
+    `#!/bin/sh
+[ "$2" = restart ] || exit 0
+HITHER_SERVICE_MANAGED=1 setsid "${join(root(), "current/hither")}" run >/dev/null 2>&1 &
+`,
+    { mode: 0o755 }
+  );
+  await writeFile(join(shims, "loginctl"), "#!/bin/sh\n", { mode: 0o755 });
+  await run("/bin/bash", [resolve("public/install.sh")], {
+    env: { ...env, PATH: `${shims}:${process.env.PATH}` },
+    timeout: 120_000,
+  });
+  const taken = await answers("1.0.1");
+  try {
+    assert.notEqual(taken.pid, old.pid);
+    assert.notEqual(helper.exitCode, null, "the old helper has exited");
+    helper = undefined;
+    assert.equal(await readlink(join(root(), "current")), "releases/1.0.1");
+    assert.ok(!existsSync(join(state, "update-pending.json")));
+  } finally {
+    process.kill(taken.pid);
+  }
   console.log(
-    "PASS: setup installs a verified compiled release; updates refuse a bad signature, stage a signed release beside the running one, and roll back a release that never connected"
+    "PASS: setup installs a verified compiled release; updates refuse a bad signature, stage a signed release beside the running one, roll back a release that never connected, and reinstalling replaces a live older helper for good"
   );
 } finally {
   if (helper?.exitCode === null) {

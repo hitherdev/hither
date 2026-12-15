@@ -30,6 +30,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 if (process.argv[2] === '--version') { console.log('hither protocol 1 version 1.0.0'); process.exit(0); }
 appendFileSync(join(process.env.HITHER_STATE_DIR, 'calls.jsonl'), JSON.stringify(process.argv.slice(2)) + '\n');
+if (process.argv[3] === 'REFUSED') process.exit(1);
 '@
   $release = Join-Path $temporary 'release'
   New-Item -ItemType Directory -Path $release | Out-Null
@@ -75,6 +76,15 @@ appendFileSync(join(process.env.HITHER_STATE_DIR, 'calls.jsonl'), JSON.stringify
   $calls = Get-Content (Join-Path $env:HITHER_STATE_DIR 'calls.jsonl')
   if ($calls -notcontains '["pair","TESTCODE"]') { throw 'Pairing did not run.' }
   if ($calls -notcontains '["service","install"]') { throw 'An already paired computer did not repair/start its background helper.' }
+  Clear-Content (Join-Path $env:HITHER_STATE_DIR 'calls.jsonl')
+  $rejected = $false
+  try { & ([scriptblock]::Create((irm 'https://installer.fixture.test/install.ps1'))) REFUSED } catch {
+    if ($_.Exception.Message -ne 'Pairing failed.') { throw }
+    $rejected = $true
+  }
+  if (-not $rejected) { throw 'A refused setup code was reported as success.' }
+  $calls = Get-Content (Join-Path $env:HITHER_STATE_DIR 'calls.jsonl')
+  if ($calls -notcontains '["service","install"]') { throw 'A refused setup code left the previous helper running.' }
   & ([scriptblock]::Create((irm 'https://installer.fixture.test/install.ps1'))) ENROLL123 -Enroll
   $calls = Get-Content (Join-Path $env:HITHER_STATE_DIR 'calls.jsonl')
   if ($calls -notcontains '["enroll","ENROLL123"]') { throw 'Enrollment argument did not reach the helper.' }

@@ -39,12 +39,6 @@ const localCommands: Record<
   },
   notifications: async (action) => await notificationsCommand(action),
   sessions: async (action, value) => await sessionsCommand(action, value),
-  open: async () => {
-    const { accepted } = await contactHelper("ui.open", {});
-    if (!accepted) {
-      throw new Error("ui_unavailable");
-    }
-  },
   update: async () => {
     console.log(updateNotices[await contactHelper("update.check", {})]);
   },

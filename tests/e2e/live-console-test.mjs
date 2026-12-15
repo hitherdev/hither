@@ -246,9 +246,6 @@ try {
   });
   const dashboard = await api("/dashboard");
   assert.match(await dashboard.text(), /Sign out/);
-  const installer = await api("/client.command");
-  assert.match(installer.headers.get("content-disposition"), /attachment/);
-  assert.doesNotMatch(await installer.text(), /HITHER_URL=/);
   const first = await existingGuest(1);
   // The person at the second machine lets this account give other agents
   // Files read, and nothing else.

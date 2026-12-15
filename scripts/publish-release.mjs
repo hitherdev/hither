@@ -4,9 +4,12 @@
 // Ed25519 key whose public half is built into the helpers.
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, sign } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { downloadType } from "../src/shared/release.ts";
 
 const archivePattern =
   /^(?:hither-((?:linux|win32)-(?:arm64|x64))\.tar\.gz|Hither-mac-(arm64|x64)\.zip)$/;
@@ -52,6 +55,13 @@ export async function signedLatest(directory, privateKey) {
       sha256: createHash("sha256").update(bytes).digest("hex"),
       size: bytes.length,
     };
+    if (target.startsWith("darwin-")) {
+      const installer = file.replace(/\.zip$/, ".dmg");
+      if (!existsSync(join(directory, installer))) {
+        throw new Error(`Missing disk image: ${installer}`);
+      }
+      targets[target].installer = installer;
+    }
   }
   if (!release) {
     throw new Error("No release archives found");
@@ -92,7 +102,10 @@ async function publish(bucket, directory) {
     directory,
     await readFile(keyFile, "utf-8")
   );
-  for (const { file } of Object.values(targets)) {
+  const files = Object.values(targets).flatMap(({ file, installer }) =>
+    installer ? [file, installer] : [file]
+  );
+  for (const file of files) {
     const key = `${bucket}/helper/${version}/${file}`;
     // Refuse to replace an immutable release. Wrangler get fails on missing
     // objects and on transport errors; only an explicit 404 means absent.
@@ -114,7 +127,7 @@ async function publish(bucket, directory) {
       "--file",
       join(directory, file),
       "--content-type",
-      file.endsWith(".zip") ? "application/zip" : "application/gzip",
+      downloadType(file),
     ]);
   }
   const manifest = join(directory, "latest.json");

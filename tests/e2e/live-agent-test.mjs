@@ -2037,6 +2037,11 @@ async function prepareReconnect(deviceToken, deviceId) {
     /already_connected/,
     "A second approval is refused while the agent is connected"
   );
+  await assert.rejects(
+    post("/api/pairings/inspect", deviceToken, { code: duplicate }),
+    /already_connected/,
+    "The refusal comes before the person is asked to approve"
+  );
   await revoke(freshId);
   const raced = await Promise.allSettled([grant(duplicate), grant(duplicate)]);
   assert.equal(

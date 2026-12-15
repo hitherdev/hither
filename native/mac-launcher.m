@@ -45,7 +45,7 @@
 - (void)openURL:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     self.receivedURL = YES;
     NSString *url = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
-    if (url) [self launch:@[@"deep-link", url]];
+    if (url) [self launch:@[@"open", url]];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     // Let the initial Apple Event finish before choosing the no-URL path or exiting.

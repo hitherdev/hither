@@ -45,14 +45,16 @@
     "scripts/*.mjs",
     "tests/**/*.{mjs,ts}",
   ],
-  // shadcn primitives ship as cohesive sets; the 4 other entries are imported by
+  // shadcn primitives ship as cohesive sets; the 6 other entries are imported by
   // Rolldown template strings in tests that Knip does not statically parse.
   "ignoreIssues": {
     "web/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+    "src/helper/app-entry.ts": ["exports"],
     "src/helper/mac-update-apply.ts": ["exports"],
     "src/server/connections/extensions.ts": ["exports"],
     "src/server/connections/setup-email.ts": ["exports"],
-    "web/components/mac-download.tsx": ["exports"],
+    "web/lib/mac-release.ts": ["exports"],
+    "web/lib/open-hither.ts": ["exports"],
   },
   // Packages loaded via CSS @import, Wrangler/Vite plugins, or runtime CLI wrappers.
   "ignoreDependencies": [

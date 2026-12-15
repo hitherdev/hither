@@ -4,6 +4,7 @@ import type { z } from "zod";
 
 import { consentLabel } from "../shared/consent-label";
 import { api } from "./api";
+import { enterSetup } from "./app";
 import { forgetGrant, recordLasting } from "./approvals";
 import {
   agentBrowserStatus,
@@ -32,7 +33,6 @@ import type {
   LocalOutput,
 } from "./local-protocol";
 import { machineStatus, revokeMachine } from "./local-state";
-import { macSetup } from "./mac-app";
 import {
   companyEndpointText,
   forgetServer,
@@ -142,7 +142,7 @@ export function localControl(
       ),
     status: async () => await machineStatus(state(), config),
     "setup.connect": async ({ link }) => ({
-      accepted: link ? await acceptDeepLink(link) : await macSetup(),
+      accepted: link ? await acceptDeepLink(link) : await enterSetup(),
     }),
     "extensions.list": async () => ({
       connections: await listExtensions(await config()),

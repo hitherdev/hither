@@ -28,7 +28,6 @@ const app = createRouter({
     }
     return null;
   },
-  client: (c) => clientDownload(c.req.raw, c.env),
   console: async (c) => await authenticatedConsole(c.req.raw, c.env),
   async auth(c) {
     if (!authConfigured(c.env)) {
@@ -124,23 +123,6 @@ async function prerenderedGuide(request: Request, env: Env) {
   return new Response(html, asset);
 }
 
-function clientDownload(request: Request, env: Env) {
-  const origin = env.BETTER_AUTH_URL ?? new URL(request.url).origin;
-  const mac = new URL(request.url).pathname === "/client.command";
-  const finish = mac
-    ? `open ${origin}/dashboard`
-    : `printf 'Open ${origin}/dashboard to add this computer to your account.\\n'`;
-  return new Response(
-    `#!/usr/bin/env bash\nset -e\ncurl -fsSL ${origin}/install.sh | bash\n${finish}\n`,
-    {
-      headers: {
-        "Content-Type": "text/plain",
-        "Content-Disposition": `attachment; filename=hither.${mac ? "command" : "sh"}`,
-        "Cache-Control": "no-store",
-      },
-    }
-  );
-}
 /** Errors reach the router's `onError`, which logs 500s and keeps details. */
 async function authenticatedConsole(request: Request, env: Env) {
   if (!authConfigured(env)) {

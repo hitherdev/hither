@@ -85,7 +85,7 @@ jobs:
           node scripts/package-mac.mjs "${RELEASE_VERSION#v}" "$RELEASE_ORIGIN" "${arch#darwin-}"
           node tests/platform/mac-release-test.mjs
           mkdir -p dist/release
-          cp "dist/mac/${arch#darwin-}/Hither-mac-${arch#darwin-}.zip" dist/release/
+          cp "dist/mac/${arch#darwin-}/Hither-mac-${arch#darwin-}".{zip,dmg} dist/release/
       - name: Remove signing material
         if: always() && runner.os == 'macOS'
         run: |

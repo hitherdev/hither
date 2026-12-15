@@ -115,6 +115,12 @@ export async function inspectPairing(
   const input = codeInput.parse(await body(request));
   const row = await pendingPairing(env, input.code);
   const db = database(env);
+  // A paired computer identifies itself, so a duplicate is refused here
+  // instead of after the person approves it.
+  const device = await deviceFor(request, env);
+  if (device && (await connected(env, row.agent_id, device.id))) {
+    throw new ApiError("already_connected", 409);
+  }
   const unchanged = and(
     eq(connections.id, row.id),
     eq(connections.status, "pending"),
@@ -176,6 +182,25 @@ export async function inspectPairing(
     // also let connect other agents here. Never for a guest or an anonymous one.
     account: account && { id: account.id, email: account.email },
   });
+}
+
+async function connected(env: Env, agentId: string, deviceId: string) {
+  const row = await database(env)
+    .select({ id: connections.id })
+    .from(connections)
+    .where(
+      and(
+        eq(connections.agent_id, agentId),
+        eq(connections.device_id, deviceId),
+        eq(connections.status, "active"),
+        or(
+          isNull(connections.access_expires_at),
+          gt(connections.access_expires_at, new Date())
+        )
+      )
+    )
+    .get();
+  return row !== undefined;
 }
 
 /** The account a pairing may share with: lasting, signed-in agents only. */
