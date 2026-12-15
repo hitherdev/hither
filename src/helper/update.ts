@@ -251,7 +251,7 @@ async function pruneReleases(root: string, keep: string[]): Promise<void> {
 export interface UpdatePlatform {
   stage: (release: AvailableRelease) => Promise<void>;
   /** Restarts into the staged release; false when the helper is busy. */
-  apply: () => Promise<boolean>;
+  apply: (asked: boolean) => Promise<boolean>;
   staged: () => boolean;
 }
 
@@ -271,9 +271,9 @@ function folderPlatform(root: string, exit: () => void): UpdatePlatform {
         await rm(archive, { force: true });
       }
     },
-    async apply() {
+    async apply(asked) {
       const installed = releaseInfo()!;
-      if (!stagedVersion || (await interactionBusy()) || !beginUpdate()) {
+      if (!stagedVersion || (await interactionBusy()) || !beginUpdate(asked)) {
         return false;
       }
       try {
@@ -406,7 +406,7 @@ async function runCheck(manual: boolean): Promise<UpdateCheck> {
   if (!updateIdle() || (await interactionBusy())) {
     return "busy";
   }
-  return (await platform.apply()) ? "ready" : "busy";
+  return (await platform.apply(false)) ? "ready" : "busy";
 }
 
 /** Checks now: a manual request, or the service saying this helper is too old. */
@@ -501,9 +501,9 @@ export async function restartToUpdate(): Promise<void> {
   if (!platform?.staged()) {
     throw new Error("No update is staged. Choose Check for updates.");
   }
-  if (!(await platform.apply())) {
+  if (!(await platform.apply(true))) {
     throw new Error(
-      "Hither is busy or was recently active. Wait until calls and Terminal sessions finish and Hither has been idle for five minutes, then try again."
+      "An agent is using Hither. Try again when its work finishes."
     );
   }
 }

@@ -273,6 +273,39 @@ try {
       service.close();
     }
   };
+  // Opening the app's icon shows the running helper's window, in the Dock.
+  const iconOpensWindow = async () => {
+    const ui = `/${macUiBundle}/Contents/MacOS/hither-ui`;
+    const running = execFileSync("/bin/ps", ["-axww", "-o", "command"], {
+      encoding: "utf-8",
+    })
+      .split("\n")
+      .find((line) => line.includes(ui));
+    const installed = running.slice(0, running.indexOf(ui));
+    execFileSync("/usr/bin/open", [
+      "--env",
+      `HOME=${userHome}`,
+      "--env",
+      `HITHER_STATE_DIR=${upgradeState}`,
+      "--env",
+      "HITHER_URL=http://127.0.0.1:9",
+      "-a",
+      installed,
+    ]);
+    let kind;
+    for (let i = 0; i < 100; i++) {
+      kind = execFileSync(
+        "/usr/bin/lsappinfo",
+        ["info", "-only", "ApplicationType", "computer.hither.ui"],
+        { encoding: "utf-8" }
+      );
+      if (kind.includes("Foreground")) {
+        return;
+      }
+      await new Promise((done) => setTimeout(done, 200));
+    }
+    throw new Error(`The window never opened: ${kind}`);
+  };
   const label = `dev.hither.daemon-${createHash("sha256").update(upgradeState).digest("hex").slice(0, 12)}`;
   const thisVersion = info("CFBundleShortVersionString");
   try {
@@ -284,6 +317,7 @@ try {
     assert.throws(() => process.kill(before.pid, 0), "the old helper is gone");
     await assert.rejects(readFile(join(previousApp, "Contents/Info.plist")));
     await linkReachesHelper();
+    await iconOpensWindow();
   } finally {
     try {
       execFileSync("/bin/launchctl", [
@@ -357,7 +391,7 @@ try {
     "real Foundation replacement can restore previous bundle"
   );
   console.log(
-    "PASS: relocated Mac app startup, external state, replacing the live published release, hither:// links while the menu bar runs, one Applications copy, bundled UI and tools, and real Foundation replacement/restore with quoted paths"
+    "PASS: relocated Mac app startup, external state, replacing the live published release, hither:// links and the app icon while the menu bar runs, one Applications copy, bundled UI and tools, and real Foundation replacement/restore with quoted paths"
   );
 } finally {
   if (helper?.exitCode === null) {

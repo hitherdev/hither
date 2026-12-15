@@ -1,7 +1,7 @@
-// Usage: node scripts/package-mac.mjs VERSION ORIGIN [arm64|x64] [SIGNED_BUNDLE]
-// Builds and signs Hither.app: executables in Contents/MacOS, tools and
-// release.json in Contents/Resources. Installed apps accept updates only from
-// the same certificate. SIGNED_BUNDLE only repackages an existing app.
+// Usage: node scripts/package-mac.mjs VERSION ORIGIN [arm64|x64] [SIGNED_BUNDLE] [--out DIR]
+// Installed apps accept updates only from the same certificate.
+// SIGNED_BUNDLE only repackages an existing app.
+// --out DIR writes the app and zip there, with no disk image, for update tests.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
@@ -15,10 +15,15 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 
 import { bundleInfo, macUiBundle } from "../src/helper/bundle-info.ts";
 
-const [version, origin, arch = process.arch, source] = process.argv.slice(2);
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { out: { type: "string" } },
+});
+const [version, origin, arch = process.arch, source] = positionals;
 if (
   !/^\d+\.\d+\.\d+$/.test(version) ||
   new URL(origin).origin !== origin ||
@@ -29,7 +34,8 @@ if (
   );
 }
 const target = `darwin-${arch}`;
-const output = resolve("dist/mac", arch);
+const output = resolve(values.out ?? join("dist/mac", arch));
+const helpers = values.out ? join(output, "helper") : resolve("dist/helper");
 await mkdir(output, { recursive: true });
 const app = join(output, "Hither.app");
 await rm(app, { recursive: true, force: true });
@@ -59,10 +65,12 @@ if (source) {
       version,
       "--origin",
       origin,
+      "--out",
+      helpers,
     ],
     { stdio: "inherit" }
   );
-  const release = resolve("dist/helper", target);
+  const release = join(helpers, target);
   if (!existsSync(join(release, "hither-ui"))) {
     throw new Error(
       "A Mac release needs the native UI: run cargo build --release in native/ui first"
@@ -155,7 +163,7 @@ execFileSync(
   { cwd: output }
 );
 console.log(`Packaged ${join(output, filename)}`);
-if (process.platform === "darwin") {
+if (process.platform === "darwin" && !values.out) {
   // People download this one: the app beside a link to Applications.
   const image = join(output, `Hither-mac-${arch}.dmg`);
   const contents = join(output, "dmg");
