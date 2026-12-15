@@ -96,9 +96,11 @@ jobs:
           key: ${{ steps.ui.outputs.cache-primary-key }}
 
   # Intel Macs build only for X.Y.0, or when asked; otherwise they keep the
-  # last release built for them.
+  # last release built for them. Apple silicon runners can run short, so without
+  # intel-window's result this compiles the window itself.
   build-intel:
     needs: [version, intel-window]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.intel-window.result != 'skipped' }}
     strategy:
       matrix:
         include:
