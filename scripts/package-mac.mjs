@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { bundleInfo } from "../src/helper/bundle-info.ts";
+import { bundleInfo, macUiBundle } from "../src/helper/bundle-info.ts";
 
 const [version, origin, arch = process.arch, source] = process.argv.slice(2);
 if (
@@ -74,7 +74,25 @@ if (source) {
   await mkdir(resources, { recursive: true });
   await copyFile("dist/mac-launcher", join(macos, "HitherLauncher"));
   await copyFile(join(release, "hither"), join(macos, "Hither"));
-  await copyFile(join(release, "hither-ui"), join(macos, "hither-ui"));
+  const ui = join(app, macUiBundle);
+  await mkdir(join(ui, "Contents/MacOS"), { recursive: true });
+  await mkdir(join(ui, "Contents/Resources"), { recursive: true });
+  await copyFile(
+    join(release, "hither-ui"),
+    join(ui, "Contents/MacOS/hither-ui")
+  );
+  await copyFile(
+    "public/brand/AppIcon.icns",
+    join(ui, "Contents/Resources/AppIcon.icns")
+  );
+  await writeFile(
+    join(ui, "Contents/Info.plist"),
+    bundleInfo({
+      identifier: "computer.hither.ui",
+      executable: "hither-ui",
+      version,
+    })
+  );
   await cp(join(release, "tools"), join(resources, "tools"), {
     recursive: true,
   });
@@ -107,7 +125,7 @@ if (source) {
     sign(tool, `computer.hither.tool.${tool.split("/").pop()}`);
   }
   sign(join(macos, "Hither"), "computer.hither.runtime");
-  sign(join(macos, "hither-ui"), "computer.hither.ui");
+  sign(ui, "computer.hither.ui");
   sign(join(macos, "HitherLauncher"), "computer.hither.launcher");
   sign(app, "computer.hither.helper");
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
@@ -121,7 +139,7 @@ if (source) {
     env: smoke,
     stdio: "inherit",
   });
-  execFileSync(join(macos, "hither-ui"), ["--version"], {
+  execFileSync(join(ui, "Contents/MacOS/hither-ui"), ["--version"], {
     env: smoke,
     stdio: "inherit",
   });
