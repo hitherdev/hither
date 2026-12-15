@@ -48,6 +48,9 @@ manifest="$(tr -d '\\\n' < "${work}/latest.json")"
 version="$(printf '%s' "$manifest" | grep -o '"version":"[0-9]*\.[0-9]*\.[0-9]*"' | head -n 1 | cut -d '"' -f 4)"
 entry="$(printf '%s' "$manifest" | grep -o "\"${target}\":{[^}]*}" | head -n 1 || true)"
 file="$(printf '%s' "$entry" | grep -o '"file":"[^"]*"' | cut -d '"' -f 4)"
+# A release can skip a target, whose entry then names an earlier version.
+own_version="$(printf '%s' "$entry" | grep -o '"version":"[0-9]*\.[0-9]*\.[0-9]*"' | cut -d '"' -f 4 || true)"
+version="${own_version:-$version}"
 expected="$(printf '%s' "$entry" | grep -o '"sha256":"[0-9a-f]\{64\}"' | cut -d '"' -f 4)"
 if [ -z "$version" ] || [ -z "$file" ] || [ -z "$expected" ]; then
   echo "This Hither deployment has no helper release for ${target} yet." >&2

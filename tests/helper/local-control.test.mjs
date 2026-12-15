@@ -479,7 +479,7 @@ test("one helper owns a state directory through concurrent starts and crash reco
 });
 
 test.skipIf(process.platform !== "linux")(
-  "a window turn-off click sends only the row, never a stale grant",
+  "a window click sends only the row, and the window hears how it went",
   async () => {
     const scratch = await mkdtemp(join(tmpdir(), "hither-ui-stale-"));
     const file = join(scratch, "helper.mjs");
@@ -493,12 +493,14 @@ const { createInterface } = require("node:readline");
 let clicked = false;
 createInterface({input:process.stdin}).on("line", line => {
   const message = JSON.parse(line);
+  const press = target => console.log(JSON.stringify({type:"intent",intent:"action",target}));
+  if (message.type === "done" && message.target === "update-check" && message.notice === "Hither is up to date.") press(clicked);
   if (message.type !== "view" || clicked) return;
   for (const agent of message.view.agents) {
     const action = agent.actions.find(a => a.id.startsWith("permission:browser:"));
     if (action) {
-      clicked = true;
-      console.log(JSON.stringify({type:"intent",intent:"action",target:action.id}));
+      clicked = action.id;
+      press("update-check");
     }
   }
 });
@@ -518,6 +520,7 @@ console.log(JSON.stringify({type:"ready",protocol:1}));
         setImmediate(() => process.exit(0));
         return {permissions};
       }
+      if (operation === "update.check") return "current";
       if (operation === "browser.menu") return {title:"Browser"};
       if (operation === "extensions.list") return {connections:[]};
       if (operation === "privacy.status") return [];

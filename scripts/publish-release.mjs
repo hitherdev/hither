@@ -1,15 +1,21 @@
 // Usage: node scripts/publish-release.mjs BUCKET [DIRECTORY=dist/release]
-// Uploads immutable helper/<version>/<archive> objects, then the signed
-// helper/latest.json last. HITHER_RELEASE_PRIVATE_KEY_FILE names the PKCS#8
-// Ed25519 key whose public half is built into the helpers.
+// HITHER_RELEASE_PRIVATE_KEY_FILE names the PKCS#8 Ed25519 key whose public half
+// is built into the helpers. A release may skip Intel Macs, which then keep the
+// last one built for them.
 import { execFileSync } from "node:child_process";
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  sign,
+  verify,
+} from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { downloadType } from "../src/shared/release.ts";
+import { downloadType, latestPath } from "../src/shared/release.ts";
 
 const archivePattern =
   /^(?:hither-((?:linux|win32)-(?:arm64|x64))\.tar\.gz|Hither-mac-(arm64|x64)\.zip)$/;
@@ -28,9 +34,10 @@ function archivedRelease(path, file) {
 
 /**
  * Builds latest.json for the archives in a directory. Every archive must
- * carry the same version and origin, and its own target.
+ * carry the same version and origin, and its own target. Targets without an
+ * archive keep their entry from `previous`, the signed latest.json so far.
  */
-export async function signedLatest(directory, privateKey) {
+export async function signedLatest(directory, privateKey, previous) {
   const targets = {};
   let release;
   for (const file of (await readdir(directory)).toSorted()) {
@@ -66,18 +73,39 @@ export async function signedLatest(directory, privateKey) {
   if (!release) {
     throw new Error("No release archives found");
   }
-  const manifest = JSON.stringify({
-    version: release.version,
-    origin: release.origin,
-    targets,
-  });
   const key = createPrivateKey(privateKey);
   if (key.asymmetricKeyType !== "ed25519") {
     throw new Error("The release key must be Ed25519");
   }
+  const carried = {};
+  if (previous) {
+    const { manifest: text, signature } = JSON.parse(previous);
+    const trusted = verify(
+      null,
+      Buffer.from(text),
+      createPublicKey(key),
+      Buffer.from(signature, "base64")
+    );
+    const last = JSON.parse(text);
+    if (!trusted || last.origin !== release.origin) {
+      throw new Error("previous_release_untrusted");
+    }
+    for (const [target, artifact] of Object.entries(last.targets)) {
+      if (!targets[target]) {
+        carried[target] = { version: last.version, ...artifact };
+      }
+    }
+  }
+  const manifest = JSON.stringify({
+    version: release.version,
+    origin: release.origin,
+    targets: { ...targets, ...carried },
+  });
   return {
     version: release.version,
+    origin: release.origin,
     targets,
+    carried,
     latest: JSON.stringify({
       manifest,
       signature: sign(null, Buffer.from(manifest), key).toString("base64"),
@@ -98,10 +126,23 @@ async function publish(bucket, directory) {
   if (!keyFile) {
     throw new Error("Set HITHER_RELEASE_PRIVATE_KEY_FILE to the release key");
   }
-  const { version, targets, latest } = await signedLatest(
+  const privateKey = await readFile(keyFile, "utf-8");
+  const { origin } = await signedLatest(directory, privateKey);
+  const live = await fetch(`${origin}${latestPath}`, { cache: "no-store" });
+  if (!live.ok && live.status !== 404) {
+    throw new Error(`release_manifest_unavailable: ${live.status}`);
+  }
+  const { version, targets, carried, latest } = await signedLatest(
     directory,
-    await readFile(keyFile, "utf-8")
+    privateKey,
+    live.ok ? await live.text() : undefined
   );
+  for (const [target, artifact] of Object.entries(carried)) {
+    if (target !== "darwin-x64") {
+      throw new Error(`Missing archive for ${target}`);
+    }
+    console.log(`${target} stays on ${artifact.version}`);
+  }
   const files = Object.values(targets).flatMap(({ file, installer }) =>
     installer ? [file, installer] : [file]
   );

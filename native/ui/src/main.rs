@@ -103,6 +103,11 @@ struct Action {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Incoming {
     View { view: View },
+    /// A pressed action finished; `notice` says how, when there is something to say.
+    Done {
+        target: String,
+        notice: Option<String>,
+    },
     Open,
     Quit,
 }
@@ -236,6 +241,11 @@ fn tray_icon(active: bool) -> TrayIcon {
         .clone()
 }
 
+fn show(home: &AppHandle<Home>) {
+    home.set_dock_icon(true);
+    home.open();
+}
+
 fn apply(
     view: View,
     home: &AppHandle<Home>,
@@ -282,13 +292,21 @@ fn main() {
         ..rune::AppSpec::new("Hither", (780.0, 660.0), Home::default, view)
     })
     .keep_running()
-    .release_gpu_when_closed()
-    .on_close(|_, _| send(json!({ "type": "closed" })));
+    .release_gpu_when_closed();
+    // Like any other app, Hither is in the Dock and the app switcher while its window is open.
+    static HOME: std::sync::OnceLock<AppHandle<Home>> = std::sync::OnceLock::new();
+    let _ = HOME.set(app.handle());
+    app = app.on_close(|_, _| {
+        if let Some(home) = HOME.get() {
+            home.set_dock_icon(false);
+        }
+        send(json!({ "type": "closed" }));
+    });
     if !args.iter().any(|a| a == "--open") {
         app = app.windowless();
-    }
-    if cfg!(target_os = "macos") {
-        app = app.accessory();
+        if cfg!(target_os = "macos") {
+            app = app.accessory();
+        }
     }
     let overlay = app.overlay(
         rune::OverlaySpec::new("hither-indicator", (360.0, 44.0), indicator)
@@ -307,12 +325,13 @@ fn main() {
         move |event| match event {
             TrayEvent::Activate { token } => match token {
                 Some(token) => tray_home.activate(token),
-                None => tray_home.open(),
+                None => show(&tray_home),
             },
             TrayEvent::Menu(id) => match id.as_str() {
-                "open" | "status" => tray_home.open(),
-                "stop" | "resume" | "open-browser" | "quit" => intent(&id, None),
-                "return-browser" => intent("action", Some("browser:return")),
+                "open" | "status" => show(&tray_home),
+                "stop" | "resume" | "open-browser" | "return-browser" | "quit" => {
+                    intent(&id, None)
+                }
                 _ => {}
             },
             TrayEvent::HostChanged(shown) => send(json!({ "type": "tray", "shown": shown })),
@@ -338,7 +357,10 @@ fn main() {
             let Ok(line) = line else { break };
             match serde_json::from_str::<Incoming>(&line) {
                 Ok(Incoming::View { view }) => apply(view, &home, &reader_overlay, &reader_tray),
-                Ok(Incoming::Open) => home.open(),
+                Ok(Incoming::Done { target, notice }) => {
+                    home.update(move |s, _| s.done(&target, notice))
+                }
+                Ok(Incoming::Open) => show(&home),
                 Ok(Incoming::Quit) => home.quit(),
                 Err(err) => eprintln!("hither-ui: ignored message: {err}"),
             }

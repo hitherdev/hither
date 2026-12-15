@@ -128,11 +128,11 @@ let pendingUpdate:
       release: { staged: string; version: string; current: string };
     }
   | undefined;
-const restartToUpdate = async () => {
+const restartToUpdate = async (asked: boolean) => {
   if (!pendingUpdate) {
     return false;
   }
-  if ((await interactionBusy()) || !beginUpdate()) {
+  if ((await interactionBusy()) || !beginUpdate(asked)) {
     return false;
   }
   let unlock: (() => Promise<void>) | undefined;
@@ -223,8 +223,8 @@ async function verifyBundleSignature(staged: string, current: string) {
       ]);
       await execute("/usr/bin/codesign", [
         "--display",
-        "--extract-certificates",
-        prefix,
+        // The value is optional, so codesign reads it only after "=".
+        `--extract-certificates=${prefix}`,
         bundle,
       ]).catch((error: unknown) => {
         throw new Error(

@@ -90,10 +90,28 @@ async function build(version) {
   await copyFile(join(out, archive), join(folder, archive));
   return folder;
 }
-async function publish(version) {
-  latest = (
-    await signedLatest(join(directory, "releases", version), privatePem)
-  ).latest;
+async function publish(version, previous) {
+  ({ latest } = await signedLatest(
+    join(directory, "releases", version),
+    privatePem,
+    previous
+  ));
+}
+/** A release built only for some other computer. */
+async function buildElsewhere(version) {
+  const folder = join(directory, "releases", version);
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, "release.json"),
+    JSON.stringify({ version, origin, target: "win32-x64" })
+  );
+  execFileSync("tar", [
+    "-czf",
+    join(folder, "hither-win32-x64.tar.gz"),
+    "-C",
+    folder,
+    "./release.json",
+  ]);
 }
 
 const home = join(directory, "home");
@@ -115,7 +133,12 @@ let helper;
 try {
   await build("1.0.0");
   await build("1.0.1");
+  // The latest release skipped this target, so 1.0.0 is still its newest.
+  await buildElsewhere("1.0.2");
+  await buildElsewhere("1.0.3");
   await publish("1.0.0");
+  await publish("1.0.2", latest);
+  await publish("1.0.3", latest);
   await mkdir(home);
   const installed = await run("/bin/bash", [resolve("public/install.sh")], {
     env,
@@ -142,6 +165,7 @@ try {
     "the release carries its pinned tools"
   );
 
+  const skipped = latest;
   // A tampered manifest is refused, and nothing is staged.
   await publish("1.0.1");
   const genuine = latest;
@@ -170,6 +194,8 @@ try {
     await new Promise((done) => setTimeout(done, 100));
   }
   await assert.rejects(cli(["update"]), /release_signature_invalid/);
+  latest = skipped;
+  assert.match(await cli(["update"]), /up to date/);
   assert.ok(!existsSync(join(root(), "releases/1.0.1")), "nothing staged");
 
   // The signed release downloads, verifies, self-checks and stages beside

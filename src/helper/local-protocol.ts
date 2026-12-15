@@ -141,7 +141,11 @@ export const localOperations = {
     output: z.object({ permissions: permissionsSchema }),
   },
   "connections.revoke": {
-    input: z.strictObject({ grantId: z.uuid() }),
+    // The window asks its own question before it sends `confirmed`.
+    input: z.strictObject({
+      grantId: z.uuid(),
+      confirmed: z.boolean().optional(),
+    }),
     output: accepted,
   },
   "device.revoke": { input: empty, output: accepted },
