@@ -11,7 +11,6 @@ interface PageOptions {
   content: ReactNode;
   status?: number;
   headers?: HeadersInit;
-  callback?: string;
   turnstile?: boolean;
   script?: string;
 }
@@ -54,8 +53,5 @@ function pagePolicy(nonce: string, options: PageOptions): string {
   const challenge = options.turnstile
     ? " https://challenges.cloudflare.com"
     : "";
-  const callback = options.callback
-    ? ` ${new URL(options.callback).origin}`
-    : "";
-  return `default-src 'none'; script-src 'nonce-${nonce}'${challenge}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'${challenge}; frame-src ${options.turnstile ? "https://challenges.cloudflare.com" : "'none'"}; form-action 'self'${callback}; frame-ancestors 'none'; base-uri 'none'; object-src 'none'`;
+  return `default-src 'none'; script-src 'nonce-${nonce}'${challenge}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'${challenge}; frame-src ${options.turnstile ? "https://challenges.cloudflare.com" : "'none'"}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'`;
 }
