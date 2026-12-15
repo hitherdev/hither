@@ -1,6 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { ApiError } from "../../shared/api-error";
+import type { FolderRules, Permissions } from "../../shared/permissions";
 import { changeActivePermissions } from "../connections/permissions";
 import { endConnection, endDeviceConnections } from "../connections/state";
 import { database } from "../db/client";
@@ -53,6 +54,11 @@ async function ownGrant(
       id: connections.id,
       device_id: deviceAccounts.device_id,
       access_expires_at: connections.access_expires_at,
+      approved_permissions: connections.approved_permissions,
+      approved_folders: connections.approved_folders,
+      trust_revision: connections.trust_revision,
+      shareable_permissions: deviceAccounts.shareable_permissions,
+      shareable_folders: deviceAccounts.shareable_folders,
       foldersValid: sql<number>`NOT EXISTS (
         SELECT 1 FROM json_each(${JSON.stringify(folderIds)}) AS requested
         WHERE NOT EXISTS (
@@ -90,9 +96,81 @@ export async function changePermissions(
     ...data.allow,
     ...data.block,
   ]);
-  await changeActivePermissions(env, grant, data.permissions, data);
+  await changeActivePermissions(
+    env,
+    grant,
+    data.permissions,
+    {
+      by: "account",
+      approved: grant.approved_permissions,
+      bound: folderBound(grant),
+      paths: await folderPaths(env, grant.device_id, data),
+      approvedFolders: grant.approved_folders,
+      trustRevision: grant.trust_revision,
+    },
+    data
+  );
   return { saved: true };
 }
+/**
+ * What the account's folder choices are compared with: the rules approved at
+ * the machine, or for a grant the account made remotely, the machine's
+ * sharing limit. Paths, not folder IDs, so naming another saved folder never
+ * reaches further.
+ */
+function folderBound(grant: {
+  approved_permissions: Permissions | null;
+  approved_folders: FolderRules;
+  trust_revision: number | null;
+  shareable_permissions: Permissions | null;
+  shareable_folders: FolderRules;
+}) {
+  if (grant.trust_revision !== null) {
+    if (!grant.shareable_permissions) {
+      throw new ApiError("local_approval_required", 403);
+    }
+    return {
+      permissions: grant.shareable_permissions,
+      folders: grant.shareable_folders,
+    };
+  }
+  if (!grant.approved_permissions) {
+    throw new ApiError("connection_inactive", 409);
+  }
+  return {
+    permissions: grant.approved_permissions,
+    folders: grant.approved_folders,
+  };
+}
+
+async function folderPaths(
+  env: Env,
+  deviceId: string,
+  chosen: { allow: string[]; block: string[] }
+): Promise<FolderRules> {
+  const ids = [...chosen.allow, ...chosen.block];
+  const rows = ids.length
+    ? await database(env)
+        .select({ id: deviceFolders.id, path: deviceFolders.path })
+        .from(deviceFolders)
+        .where(
+          and(
+            eq(deviceFolders.device_id, deviceId),
+            inArray(deviceFolders.id, ids)
+          )
+        )
+        .all()
+    : [];
+  const path = (id: string) => {
+    const row = rows.find((r) => r.id === id);
+    if (!row) {
+      throw new ApiError("folder_not_on_device", 400);
+    }
+    return row.path;
+  };
+  return { allow: chosen.allow.map(path), block: chosen.block.map(path) };
+}
+
 export async function disconnectAgent(
   env: Env,
   accountId: string,

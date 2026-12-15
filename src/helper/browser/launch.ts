@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { stateDir } from "../state";
+import { browserHeadless } from "./headless";
 // Keep the computer's locale and timezone. Only remove automation launch signals.
 export async function managedBrowserFlags(
   executable: string
@@ -11,6 +12,13 @@ export async function managedBrowserFlags(
     "--disable-blink-features=AutomationControlled",
     "--window-size=1365,900",
   ];
+  if (!browserHeadless()) {
+    // A named window, set apart from the person's own browser windows.
+    flags.push("--window-name=Hither agent browser");
+    if (process.platform === "linux") {
+      flags.push("--class=HitherAgentBrowser");
+    }
+  }
   if (process.env.HITHER_BROWSER_HEADLESS === "1") {
     // Read this binary's platform UA; remove only the headless product marker.
     flags.push(`--user-agent=${await cachedUserAgent(executable)}`);

@@ -1,17 +1,17 @@
+import { enterSetup, openApp, startThisRelease } from "./app";
 import { notify } from "./consent-dialog";
 import { HelperStoppedError, contactHelper } from "./local-control";
 import { interactionBusy } from "./local-interaction";
-import { macSetup, openMacApp } from "./mac-app";
+import { setupLink } from "./local-protocol";
+import { runningHelperOutdated } from "./takeover";
 
 function parseDeepLink(value: unknown): string {
-  if (
-    typeof value !== "string" ||
-    value.length !== 36 ||
-    !/^hither:\/\/connect\?code=[CE]-[A-F0-9]{12}$/.test(value)
-  ) {
+  const code =
+    typeof value === "string" ? setupLink.exec(value)?.groups?.code : undefined;
+  if (!code) {
     throw new Error("invalid_hither_link");
   }
-  return value.slice("hither://connect?code=".length);
+  return code;
 }
 export async function acceptDeepLink(value: unknown): Promise<boolean> {
   const code = parseDeepLink(value);
@@ -19,7 +19,7 @@ export async function acceptDeepLink(value: unknown): Promise<boolean> {
     return await refuseBusyLink();
   }
   try {
-    return await macSetup(code);
+    return await enterSetup(code);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       return await refuseBusyLink();
@@ -35,6 +35,9 @@ async function refuseBusyLink(): Promise<false> {
 }
 export async function openDeepLink(link: string): Promise<void> {
   parseDeepLink(link);
+  if (await runningHelperOutdated()) {
+    await startThisRelease();
+  }
   try {
     await contactHelper("setup.connect", { link });
   } catch (error) {
@@ -42,7 +45,7 @@ export async function openDeepLink(link: string): Promise<void> {
       throw error;
     }
     if (await acceptDeepLink(link)) {
-      await openMacApp();
+      await openApp();
     }
   }
 }

@@ -25,6 +25,14 @@ export interface AccessPolicy {
   expiresAt?: number | null;
   checkedAt?: number;
   temporary?: boolean;
+  /** When present, the only MCP server IDs this connection may list or call. */
+  mcpServers?: string[];
+  /**
+   * Set when the machine's trusted account granted this connection remotely:
+   * the helper accepts it only within its own record of that account's
+   * sharing limit at this revision.
+   */
+  trust?: { account: string; revision: number };
 }
 
 export interface Invocation {

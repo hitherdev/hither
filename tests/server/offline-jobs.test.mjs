@@ -32,11 +32,13 @@ test("offline jobs", async () => {
     "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'offline',?,?)"
   ).run(device, digest("device"), helperProtocolVersion);
   db.prepare(
-    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?1,?2,?3,'active',0,0,?4,?5,?5)"
   ).run(grant, user, device, fullAccess, fullAccess);
   const setPermissions = (permissions) =>
     db
-      .prepare("UPDATE connections SET permissions=? WHERE id=?")
+      .prepare(
+        "UPDATE connections SET permissions=?1, approved_permissions=?1 WHERE id=?2"
+      )
       .run(permissions, grant);
   const api = new Hither({
     token: credential.token,
@@ -815,6 +817,48 @@ test("offline jobs", async () => {
       }),
       /device_operation_not_allowed/
     );
+    // The same statement carries what the machine approved and shared, so a
+    // grant past either is refused on its next call.
+    const setGrant = (assignment, ...binds) =>
+      runSql(
+        `UPDATE connections SET ${assignment} WHERE id=?`,
+        ...binds,
+        grant
+      )();
+    const readOnce = async () => {
+      reads.length = 0;
+      try {
+        return await call(mcp, "files_read", { path: "/fixture" });
+      } finally {
+        assert.equal(reads.length, 1);
+      }
+    };
+    const { approved_folders: approvedFolders } = db
+      .prepare("SELECT approved_folders FROM connections WHERE id=?")
+      .get(grant);
+    setGrant(
+      "approved_folders=?",
+      JSON.stringify({ allow: [], block: ["/elsewhere"] })
+    );
+    await assert.rejects(readOnce(), /no_computer/);
+    setGrant("approved_folders=?, trust_revision=1", approvedFolders);
+    runSql(
+      "UPDATE device_accounts SET trust_revision=1, shareable_permissions=? WHERE device_id=?",
+      fullAccess,
+      device
+    )();
+    await readOnce();
+    assert.deepEqual(delivered.at(-1).policy.trust, {
+      account: `subject-${user}`,
+      revision: 1,
+    });
+    runSql(
+      "UPDATE device_accounts SET trust_revision=2 WHERE device_id=?",
+      device
+    )();
+    await assert.rejects(readOnce(), /no_computer/);
+    setGrant("trust_revision=NULL");
+    await readOnce();
     reads.length = 0;
     await call(mcp, "terminal", {
       action: "read",
@@ -972,7 +1016,7 @@ test("offline jobs", async () => {
     "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'other fixture',?,?)"
   ).run(secondDevice, digest(secondDevice), helperProtocolVersion);
   db.prepare(
-    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?1,?2,?3,'active',0,0,?4,?5,?5)"
   ).run(randomUUID(), user, secondDevice, fullAccess, fullAccess);
   // A normal offline call offers a choice and never creates a job by itself.
   online = false;

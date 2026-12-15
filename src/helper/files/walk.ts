@@ -1,3 +1,4 @@
+import type { Dir } from "node:fs";
 import { join, basename } from "node:path";
 
 import type { AccessPolicy } from "../../shared/protocol";
@@ -8,8 +9,11 @@ import type { Completeness } from "./completeness";
 
 interface Frame {
   path: string;
+  /** Entries already handled in this directory; a cursor resumes after them. */
   index: number;
   depth: number;
+  /** Stays open while the walk descends, so returning never rereads the parent. */
+  directory?: Dir;
 }
 export interface Entry {
   path: string;
@@ -109,16 +113,21 @@ class DirectoryWalk {
     return null;
   }
   async run(): Promise<Completeness> {
-    while (this.stack.length && !this.limitStatus()) {
-      const frame = this.stack.at(-1)!;
-      try {
-        if (await this.scanFrame(frame)) {
-          this.stack.pop();
+    try {
+      while (this.stack.length && !this.limitStatus()) {
+        const frame = this.stack.at(-1)!;
+        try {
+          if (await this.scanFrame(frame)) {
+            await closeFrame(this.stack.pop()!);
+          }
+        } catch (error) {
+          recordSkip(this.coverage, frame.path, skipReason(error));
+          await closeFrame(this.stack.pop()!);
         }
-      } catch (error) {
-        recordSkip(this.coverage, frame.path, skipReason(error));
-        this.stack.pop();
       }
+    } finally {
+      // A page holds at most one open directory per level; none outlive it.
+      await Promise.all(this.stack.map(closeFrame));
     }
     this.coverage.status =
       this.limitStatus() ??
@@ -130,18 +139,29 @@ class DirectoryWalk {
     }
     return this.coverage;
   }
+  /** Reads on from where this directory stopped; true once it is finished. */
   private async scanFrame(frame: Frame): Promise<boolean> {
-    await checkFilePath(this.policy, frame.path);
-    const directory = await opendir(frame.path);
-    let index = 0;
-    for await (const item of directory) {
+    if (!frame.directory) {
+      await checkFilePath(this.policy, frame.path);
+      frame.directory = await opendir(frame.path);
+      // Only a cursor from an earlier page skips entries, once per directory.
+      for (let skipped = 0; skipped < frame.index; skipped++) {
+        if (!(await frame.directory.read())) {
+          return true;
+        }
+      }
+    }
+    for (;;) {
+      // Read first, so a directory that ends on a full page is finished. An
+      // entry past the limit isn't counted; the cursor starts with it.
+      const item = await frame.directory.read();
+      if (!item) {
+        return true;
+      }
       if (this.limitStatus()) {
         return false;
       }
-      if (index++ < frame.index) {
-        continue;
-      }
-      frame.index = index;
+      frame.index++;
       this.visited++;
       const path = join(frame.path, item.name);
       const entry = await allowedEntry(
@@ -158,7 +178,6 @@ class DirectoryWalk {
         return false;
       }
     }
-    return true;
   }
   private descend(frame: Frame, entry: Entry | null): boolean {
     if (!entry?.directory) {
@@ -169,6 +188,15 @@ class DirectoryWalk {
     }
     this.stack.push({ path: entry.path, index: 0, depth: frame.depth + 1 });
     return true;
+  }
+}
+async function closeFrame(frame: Frame): Promise<void> {
+  const { directory } = frame;
+  frame.directory = undefined;
+  try {
+    await directory?.close();
+  } catch {
+    // Already closed: nothing remains open.
   }
 }
 export function recordSkip(

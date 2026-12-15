@@ -22,74 +22,48 @@ if (-not $env:HITHER_STATE_DIR -and (Test-Path $configPath)) {
 $env:HITHER_STATE_DIR = $stateDir
 $binDir = Join-Path $installDir 'bin'
 New-Item -ItemType Directory -Force -Path $installDir, $binDir | Out-Null
-function Get-HitherNode {
-  $installed = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($installed) {
-    $nodeVersion = & $installed.Source -p process.versions.node 2>$null
-    $npmCli = Join-Path (Split-Path $installed.Source) 'node_modules/npm/bin/npx-cli.js'
-    if ($LASTEXITCODE -eq 0 -and [version]$nodeVersion -ge [version]'22.13.0' -and (Test-Path $npmCli)) { return $installed.Source }
-  }
-  $version = 'v26.13.0'
-  $processor = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-  $arch = switch ($processor) {
-    'AMD64' { 'x64' }
-    'ARM64' { 'arm64' }
-    default { throw "Unsupported processor architecture: $processor" }
-  }
-  $name = "node-$version-win-$arch"
-  $runtimeDir = Join-Path $installDir 'runtime'
-  $runtime = Join-Path $runtimeDir $name
-  $executable = Join-Path $runtime 'node.exe'
-  if (Test-Path $executable) { return $executable }
-  Install-HitherRuntime $version $name $runtimeDir $runtime $executable
+$processor = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$arch = switch ($processor) {
+  'AMD64' { 'x64' }
+  'ARM64' { 'arm64' }
+  default { throw "Unsupported processor architecture: $processor" }
 }
-function Install-HitherRuntime($version, $name, $runtimeDir, $runtime, $executable) {
-  $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-  New-Item -ItemType Directory -Path $temporary | Out-Null
+$target = "win32-$arch"
+# The helper checks the manifest signature on every update; setup trusts the deployment's HTTPS.
+$latest = Invoke-RestMethod -UseBasicParsing "$baseUrl/downloads/latest.json"
+$manifest = $latest.manifest | ConvertFrom-Json
+$artifact = $manifest.targets.$target
+if (-not $artifact -or $manifest.version -notmatch '\A\d+\.\d+\.\d+\z' -or $artifact.file -notmatch '\Ahither-win32-(arm64|x64)\.tar\.gz\z' -or $artifact.sha256 -notmatch '\A[a-f0-9]{64}\z') {
+  throw "This Hither deployment has no helper release for $target yet."
+}
+$version = $manifest.version
+$releases = Join-Path $installDir 'releases'
+$release = Join-Path $releases $version
+$executable = Join-Path $installDir 'current\hither.exe'
+if (-not (Test-Path (Join-Path $release 'hither.exe'))) {
+  Write-Host "Installing the Hither helper $version."
+  $work = Join-Path $installDir ('.install-' + [System.IO.Path]::GetRandomFileName())
+  New-Item -ItemType Directory -Force -Path $work, $releases | Out-Null
   try {
-    Write-Host 'Installing a private runtime for Hither. No system Node installation is needed.'
-    $archive = Join-Path $temporary 'node.zip'
-    $manifest = Join-Path $temporary 'SHASUMS256.txt'
-    Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/$version/$name.zip" -OutFile $archive
-    Invoke-WebRequest -UseBasicParsing "https://nodejs.org/dist/$version/SHASUMS256.txt" -OutFile $manifest
-    $entry = Get-Content $manifest | Where-Object { $_ -match ('^[a-f0-9]{64}\s+' + [regex]::Escape("$name.zip") + '$') }
-    if (@($entry).Count -ne 1) { throw 'Missing or ambiguous runtime checksum.' }
-    $expected = ($entry -split '\s+')[0]
+    $archive = Join-Path $work $artifact.file
+    Invoke-WebRequest -UseBasicParsing "$baseUrl/downloads/$version/$($artifact.file)" -OutFile $archive
     $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $expected) { throw 'Runtime checksum mismatch.' }
-    Expand-Archive -Path $archive -DestinationPath $temporary
-    New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-    Move-Item (Join-Path $temporary $name) $runtime
-    return $executable
+    if ($actual -ne $artifact.sha256) { throw 'Download checksum mismatch.' }
+    $unpacked = Join-Path $work 'release'
+    New-Item -ItemType Directory -Path $unpacked | Out-Null
+    & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $unpacked
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $unpacked 'hither.exe'))) { throw 'Invalid Hither release archive.' }
+    & (Join-Path $unpacked 'hither.exe') --version | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The Hither helper cannot start on this computer.' }
+    if (Test-Path $release) { Remove-Item -Recurse -Force $release }
+    Move-Item $unpacked $release
   } finally {
-    Remove-Item -Recurse -Force $temporary
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
   }
 }
-$node = Get-HitherNode
-$daemon = Join-Path $installDir 'hither-daemon.mjs'
-$download = "$daemon.tmp"
-$checksums = Join-Path $installDir 'checksums.json'
-Invoke-WebRequest -UseBasicParsing "$baseUrl/hither-daemon.mjs" -OutFile $download
-Invoke-WebRequest -UseBasicParsing "$baseUrl/checksums.json" -OutFile $checksums
-$expected = (Get-Content $checksums -Raw | ConvertFrom-Json).daemonSha256
-$actual = (Get-FileHash $download -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actual -ne $expected) { Remove-Item $download; throw 'Download checksum mismatch.' }
-Move-Item -Force $download $daemon
-# The tray icon is optional; a failed download never stops the install.
-try {
-  $trayKey = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win32-arm64' } else { 'win32-x64' }
-  $trayDir = Join-Path $installDir 'tray'
-  New-Item -ItemType Directory -Force -Path $trayDir | Out-Null
-  $trayDownload = Join-Path $trayDir 'tray.exe.tmp'
-  Invoke-WebRequest -UseBasicParsing "$baseUrl/tray/$trayKey/tray.exe" -OutFile $trayDownload
-  $trayExpected = (Get-Content $checksums -Raw | ConvertFrom-Json).traySha256.$trayKey
-  $trayActual = (Get-FileHash $trayDownload -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($trayExpected -and $trayActual -eq $trayExpected) { Move-Item -Force $trayDownload (Join-Path $trayDir 'hither-tray.exe') }
-  else { Remove-Item -Force $trayDownload }
-} catch { }
-$env:HITHER_RUNTIME_DIR = Split-Path $node
-$node = & $node $daemon service prepare
-if ($LASTEXITCODE -ne 0) { throw 'Helper runtime preparation failed.' }
+$current = Join-Path $installDir 'current'
+if (Test-Path $current) { (Get-Item $current).Delete() }
+New-Item -ItemType Junction -Path $current -Target $release | Out-Null
 $commandName = 'hither'
 if ($stateDir -ne (Join-Path $HOME '.hither')) {
   $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -99,19 +73,25 @@ if ($stateDir -ne (Join-Path $HOME '.hither')) {
 $launcher = Join-Path $binDir "$commandName.cmd"
 $launcherUrl = $baseUrl.Replace('%', '%%')
 $launcherState = $stateDir.Replace('%', '%%')
-$launcherNode = $node.Replace('%', '%%')
-$launcherRuntime = $env:HITHER_RUNTIME_DIR.Replace('%', '%%')
-$launcherDaemon = $daemon.Replace('%', '%%')
-Set-Content -Path $launcher -Value "@echo off`r`nsetlocal`r`nset `"HITHER_URL=$launcherUrl`"`r`nset `"HITHER_STATE_DIR=$launcherState`"`r`nset `"HITHER_RUNTIME_DIR=$launcherRuntime`"`r`n`"$launcherNode`" `"$launcherDaemon`" %*`r`n" -Encoding ASCII
+$launcherExecutable = $executable.Replace('%', '%%')
+Set-Content -Path $launcher -Value "@echo off`r`nsetlocal`r`nset `"HITHER_URL=$launcherUrl`"`r`nset `"HITHER_STATE_DIR=$launcherState`"`r`n`"$launcherExecutable`" %*`r`n" -Encoding ASCII
+$paired = $true
 if ($PSBoundParameters.ContainsKey('Code')) {
-  if ($Enroll) { & $node $daemon enroll $Code }
-  else { & $node $daemon pair $Code }
-  if ($LASTEXITCODE -ne 0) { throw 'Pairing failed.' }
+  $previousWindow = $env:HITHER_SETUP_WINDOW
+  try {
+    if ([Environment]::UserInteractive) { $env:HITHER_SETUP_WINDOW = '1' }
+    if ($Enroll) { & $executable enroll $Code }
+    else { & $executable pair $Code }
+  } finally { $env:HITHER_SETUP_WINDOW = $previousWindow }
+  $paired = $LASTEXITCODE -eq 0
 }
+# Start the installed helper even when the code was refused: an earlier version
+# may still be running.
 if (Test-Path (Join-Path $stateDir 'device.json')) {
-  & $node $daemon service install
+  & $executable service install
   if ($LASTEXITCODE -ne 0) { throw "Helper startup failed. Run & '$launcher' run to see the error." }
 }
+if (-not $paired) { throw 'Pairing failed.' }
 $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $managementCommand = if ($command -and $command.Source -eq $launcher) { $commandName } else { "& '" + $launcher.Replace("'", "''") + "'" }
 Write-Host "  Check it:    $managementCommand status"

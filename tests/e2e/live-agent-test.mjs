@@ -27,7 +27,9 @@ import {
 import { WebSocket } from "ws";
 
 import { Hither } from "../../dist/sdk/index.js";
+import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
+import { recordLocalApprovals } from "../support/local-approvals.mjs";
 import { officeZip } from "../support/office-fixtures.mjs";
 import { textPdf } from "../support/pdf.mjs";
 
@@ -89,6 +91,7 @@ try {
           name: "local-test-daemon",
           deviceToken,
         });
+    await recordLocalApprovals(url, deviceToken, helperState);
     const active = await post("/api/connect/view", human, {});
     assert.equal(
       active.expiresAt,
@@ -263,7 +266,7 @@ try {
       "PASS: readiness distinguishes offline and old helpers and preserves queued work"
     );
   }
-  daemon = spawn(process.execPath, ["dist/public/hither-daemon.mjs", "run"], {
+  daemon = spawn(helperExecutable, ["run"], {
     env: helperEnv(helperState),
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -295,8 +298,9 @@ try {
       );
     // Synthetic lasting approval exercises dispatch without granting real desktop access.
     fixtureSql(
-      `UPDATE connections SET access_expires_at=NULL, permissions=json_set(permissions,'$.desktop',json('true')) WHERE id='${credential.connectionId}'`
+      `UPDATE connections SET access_expires_at=NULL, permissions=json_set(permissions,'$.desktop',json('true')), approved_permissions=json_set(permissions,'$.desktop',json('true')) WHERE id='${credential.connectionId}'`
     );
+    await recordLocalApprovals(url, deviceToken, helperState);
     try {
       await assert.rejects(
         remote.invoke(device.deviceId, "desktop.call", { name: "tools/list" }),
@@ -305,8 +309,9 @@ try {
       );
     } finally {
       fixtureSql(
-        `UPDATE connections SET access_expires_at=${credential.accessExpiresAt}, permissions=json_set(permissions,'$.desktop',json('false')) WHERE id='${credential.connectionId}'`
+        `UPDATE connections SET access_expires_at=${credential.accessExpiresAt}, permissions=json_set(permissions,'$.desktop',json('false')), approved_permissions=json_set(permissions,'$.desktop',json('false')) WHERE id='${credential.connectionId}'`
       );
+      await recordLocalApprovals(url, deviceToken, helperState);
     }
     console.log(
       "PASS: desktop call reaches the helper and reports a missing graphical session"
@@ -2096,8 +2101,11 @@ async function prepareReconnect(deviceToken, deviceId) {
     }
     return (await post("/api/connect/view", human, {})).code;
   }
-  const grant = async (code) =>
-    await post("/api/devices/grant", deviceToken, { code });
+  const grant = async (code) => {
+    const reply = await post("/api/devices/grant", deviceToken, { code });
+    await recordLocalApprovals(url, deviceToken, helperState);
+    return reply;
+  };
   async function connectionId() {
     const { connections } = await post(
       "/api/device/connections",
@@ -2162,6 +2170,11 @@ async function prepareReconnect(deviceToken, deviceId) {
     grant(duplicate),
     /already_connected/,
     "A second approval is refused while the agent is connected"
+  );
+  await assert.rejects(
+    post("/api/pairings/inspect", deviceToken, { code: duplicate }),
+    /already_connected/,
+    "The refusal comes before the person is asked to approve"
   );
   await revoke(freshId);
   const raced = await Promise.allSettled([grant(duplicate), grant(duplicate)]);
@@ -2444,14 +2457,10 @@ async function exerciseQueuedTerminal(
   const exited = once(daemon, "exit");
   daemon.kill("SIGKILL");
   await exited;
-  const restarted = spawn(
-    process.execPath,
-    ["dist/public/hither-daemon.mjs", "run"],
-    {
-      env: helperEnv(stateDirectory),
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
+  const restarted = spawn(helperExecutable, ["run"], {
+    env: helperEnv(stateDirectory),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   // Keep the suite's process owner responsible for final cleanup.
   return await finishRestart(restarted, remote, lostJob);
 }
@@ -2629,6 +2638,7 @@ async function verifyMcpWakeupEvents({
       "connection.changed active"
     );
     await post("/api/devices/grant", deviceToken, { code: view.code });
+    await recordLocalApprovals(url, deviceToken, helperState);
     const approvedEvent = await approvedWait;
     assert.equal(approvedEvent.body.data.reason, "approved");
     assert.equal(approvedEvent.webhookId, approvedEvent.body.eventId);

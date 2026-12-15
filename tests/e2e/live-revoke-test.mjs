@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
   requestConnection,
@@ -11,8 +11,8 @@ import {
   waitForConnection,
   Hither,
 } from "../../dist/sdk/index.js";
+import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
-import { bundleTest } from "../support/rolldown.mjs";
 
 const url = process.env.HITHER_TEST_URL;
 if (!url || !["localhost", "127.0.0.1"].includes(new URL(url).hostname)) {
@@ -21,11 +21,11 @@ if (!url || !["localhost", "127.0.0.1"].includes(new URL(url).hostname)) {
 const state = await mkdtemp(join(tmpdir(), "hither-revoke-running-"));
 const mode = process.env.HITHER_REVOKE_MODE ?? "terminal";
 const env = { ...process.env, HITHER_STATE_DIR: state, HITHER_URL: url };
-const helper = resolve("dist/public/hither-daemon.mjs");
+const helper = [helperExecutable];
 let daemon;
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 async function run(args, executable = helper, approve = false) {
-  const command = [process.execPath, executable, ...args].map(quote).join(" ");
+  const command = [...executable, ...args].map(quote).join(" ");
   const child = spawn("script", ["-q", "-e", "-c", command, "/dev/null"], {
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -56,46 +56,27 @@ async function pairing(pending) {
     headers: { Authorization: `Bearer ${key}` },
   });
   assert.equal(response.status, 200);
-  return (await response.json()).code;
+  return await response.json();
 }
 try {
   let service = helper;
   if (mode === "link") {
-    service = join(state, "mac-socket-fixture.mjs");
-    await bundleTest(
-      {
-        input: ["src/helper/main.ts"],
-        platform: "node",
-        plugins: [
-          {
-            name: "consent-dialog-fixture",
-            async load(id) {
-              if (id.endsWith("src/helper/deep-link.ts")) {
-                return {
-                  code: (await readFile(id, "utf-8")).replace(
-                    'process.platform !== "darwin"',
-                    "false"
-                  ),
-                  moduleType: "ts",
-                };
-              }
-              if (id.endsWith("src/helper/consent-dialog.ts")) {
-                return {
-                  code: "export async function ask(){return true}; export async function notify(){}; export async function enterCode(){return ''}; export function dialogAvailable(){return false}",
-                  moduleType: "ts",
-                };
-              }
-            },
-          },
-        ],
-      },
-      {
-        format: "es",
-        file: service,
-        banner:
-          "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);",
-        codeSplitting: false,
-      }
+    // Exercise the shipped deep-link handler and socket. Only the local
+    // window is scripted, selecting no optional permissions.
+    service = [join(state, "hither")];
+    await copyFile(helperExecutable, service[0]);
+    env.DISPLAY = ":fixture";
+    env.HITHER_NO_TRAY = "1";
+    await writeFile(
+      join(state, "hither-ui"),
+      `#!${process.execPath}
+if (process.argv[2] !== "--approve") process.exit(1);
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+if (!JSON.parse(input).submit) process.exit(1);
+console.log("[]");
+`,
+      { mode: 0o755 }
     );
   }
   const first = await requestConnection({
@@ -103,9 +84,9 @@ try {
     token: (await oauthAgent(url, "", "revoke-running")).token,
     permissions: ["read"],
   });
-  await run(["pair", await pairing(first)], helper, true);
+  await run(["pair", (await pairing(first)).code], helper, true);
   const old = JSON.parse(await readFile(join(state, "device.json"), "utf-8"));
-  daemon = spawn(process.execPath, [service, "run"], {
+  daemon = spawn(service[0], [...service.slice(1), "run"], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -125,9 +106,9 @@ try {
     token: first.agentToken,
     permissions: ["read"],
   });
-  const code = await pairing(fresh);
+  const { code, setupCode } = await pairing(fresh);
   if (mode === "link") {
-    await run(["deep-link", `hither://connect?code=C-${code}`], service);
+    await run(["open", `hither://connect?code=${setupCode}`], service);
   } else {
     await run(["pair", code], helper, true);
   }

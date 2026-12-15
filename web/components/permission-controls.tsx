@@ -7,6 +7,7 @@ import type {
 } from "../../src/server/console/contracts";
 import {
   defaultPermissions,
+  insideFolder,
   narrowPermissions,
 } from "../../src/shared/permissions";
 import type { FolderScope, Permissions } from "../../src/shared/permissions";
@@ -60,7 +61,10 @@ export function PermissionEditor(props: PermissionEditorProps) {
   const { grant, rules, folders, busy } = props;
   const [selection, setSelection] = useState(() => defaults(grant, rules));
   const guest = grant.expires_at !== null;
-  const effective = limitGuestSelection(selection, guest);
+  const effective = limitToApproved(
+    limitGuestSelection(selection, guest),
+    grant.approved_permissions
+  );
   async function submit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     await props.save({ grantId: grant.id, ...effective });
@@ -76,12 +80,17 @@ export function PermissionEditor(props: PermissionEditorProps) {
       />
       <FolderAccess
         id={grant.id}
+        limit={grant.folder_limit}
         folders={folders}
         selection={selection}
         change={(value) => {
           setSelection((s) => ({ ...s, ...value }));
         }}
       />
+      <p className="text-muted-foreground my-3 max-w-[76ch] text-[0.75rem] leading-[1.6]">
+        You can turn off anything here, or turn back on what was approved on the
+        machine. To allow more, approve it in Hither on that machine.
+      </p>
       <p className="text-muted-foreground my-3 max-w-[76ch] text-[0.75rem] leading-[1.6]">
         Sandboxed Terminal commands follow the same reading and changing
         choices. With full access, commands run as your computer user and ignore
@@ -95,6 +104,19 @@ export function PermissionEditor(props: PermissionEditorProps) {
       </div>
     </form>
   );
+}
+/** The dashboard can't widen past what was approved at the computer. */
+function limitToApproved(
+  selection: PermissionSettings,
+  approved: Permissions | null
+): PermissionSettings {
+  return {
+    ...selection,
+    permissions: narrowPermissions(
+      approved ?? selection.permissions,
+      selection.permissions
+    ),
+  };
 }
 function limitGuestSelection(
   selection: PermissionSettings,
@@ -110,11 +132,13 @@ function limitGuestSelection(
 }
 function FolderAccess({
   id,
+  limit,
   folders,
   selection,
   change,
 }: {
   id: string;
+  limit: Grant["folder_limit"];
   folders: Folder[];
   selection: FolderSelection;
   change: (value: FolderSelection) => void;
@@ -124,6 +148,18 @@ function FolderAccess({
   const blocked = new Set(block);
   const narrowed =
     permissions.read === "selected" || permissions.write === "selected";
+  // The same bound the server checks: allowed folders inside the machine's,
+  // and its blocks kept. Locked choices say so beside them.
+  const bounded = (["read", "write"] as const).some(
+    (kind) =>
+      permissions[kind] === "selected" &&
+      limit?.permissions[kind] === "selected"
+  );
+  const canAllow = (f: Folder) =>
+    !bounded ||
+    (limit?.allow.some((root) => insideFolder(f.path, root)) ?? false);
+  const keepsBlock = (f: Folder) =>
+    limit?.block.some((path) => insideFolder(path, f.path)) ?? false;
   function toggle(folderId: string, checked: boolean, mode: "allow" | "block") {
     const update = (ids: string[]) =>
       checked
@@ -157,6 +193,15 @@ function FolderAccess({
           }}
         />
       ))}
+      {limit && (limit.block.length > 0 || bounded) && (
+        <p className="text-muted-foreground mb-4 max-w-[76ch]">
+          {bounded &&
+            `Approved on the machine for ${limit.allow.join(", ") || "no folders"}. `}
+          {limit.block.length > 0 &&
+            `${limit.block.join(", ")} stays blocked. `}
+          To change that, approve it in Hither on that machine.
+        </p>
+      )}
       {narrowed && !allow.length && (
         <p className="text-muted-foreground mb-4 max-w-[76ch]">
           Allow a folder below. With no folders allowed, “only allowed folders”
@@ -178,6 +223,10 @@ function FolderAccess({
             <label className={choice}>
               <Checkbox
                 checked={allowed.has(f.id)}
+                disabled={
+                  !allowed.has(f.id) &&
+                  (!canAllow(f) || (blocked.has(f.id) && keepsBlock(f)))
+                }
                 onCheckedChange={(checked) => {
                   toggle(f.id, checked === true, "allow");
                 }}
@@ -188,6 +237,7 @@ function FolderAccess({
           <label className={choice}>
             <Checkbox
               checked={blocked.has(f.id)}
+              disabled={blocked.has(f.id) && keepsBlock(f)}
               onCheckedChange={(checked) => {
                 toggle(f.id, checked === true, "block");
               }}

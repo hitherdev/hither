@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isJournaledCall } from "../shared/operations";
 import type { HelperCall, OperationReply } from "../shared/protocol";
 import { beginWork } from "./activity";
+import { checkApproval } from "./approvals";
 import { ResultJournal, pastDeadline } from "./journal";
 import { operate } from "./operations";
 import { stateDir, stringOf } from "./state";
@@ -32,10 +33,17 @@ export async function deliver(
   config: Config
 ): Promise<OperationReply> {
   try {
+    // Every agent call carries the Worker's policy; the helper checks it
+    // against what was approved at this machine before anything else.
+    if (!call.policy) {
+      throw new Error(
+        call.operation === "request.resolve"
+          ? "resolution_policy_required"
+          : "permission_required"
+      );
+    }
+    await checkApproval(call.policy);
     if (call.operation === "request.resolve") {
-      if (!call.policy) {
-        throw new Error("resolution_policy_required");
-      }
       return {
         id: call.id,
         ok: true,

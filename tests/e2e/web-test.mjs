@@ -113,13 +113,13 @@ try {
     import React from 'react';
     import { renderToStaticMarkup } from 'react-dom/server';
     import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-    import { MacDownloadChoice, architectureHint } from './web/components/mac-download';
-    import { InstallCommand } from './web/components/connection-setup';
+    import { architectureHint, macInstaller } from './web/lib/mac-release';
+    import { watchHandoff } from './web/lib/open-hither';
+    import { InstallHelper } from './web/components/install-helper';
     import { RequesterName } from './web/components/requester-name';
     export const requester = (name) => renderToStaticMarkup(React.createElement(RequesterName,{name}));
-    export { architectureHint };
-    export const renderChoice = (release,arch) => renderToStaticMarkup(React.createElement(MacDownloadChoice,{release,arch,setArch:()=>{}}));
-    export const setup = () => renderToStaticMarkup(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(InstallCommand,{command:'curl fixture | bash',windowsCommand:'irm fixture',setupCode:'C-ABCDEF123456'})));
+    export { architectureHint, macInstaller, watchHandoff };
+    export const setup = (setupCode='C-ABCDEF123456') => renderToStaticMarkup(React.createElement(QueryClientProvider,{client:new QueryClient()},React.createElement(InstallHelper,{command:'curl fixture | bash',windowsCommand:'irm fixture',setupCode})));
   `,
         resolve(".")
       ),
@@ -138,9 +138,8 @@ try {
         "import { createRequire as createBundleRequire } from 'node:module'; const require = createBundleRequire(import.meta.url);",
     }
   );
-  const { renderChoice, architectureHint, setup, requester } = await import(
-    rendering
-  );
+  const { macInstaller, watchHandoff, architectureHint, setup, requester } =
+    await import(rendering);
   const hostileName = "Agent\u202Eevil\u200Bname";
   assert.ok(
     requester(hostileName).includes("<bdi>Agent\\u202eevil\\u200bname</bdi>"),
@@ -157,40 +156,70 @@ try {
     setup().includes('href="hither://connect?code=C-ABCDEF123456"'),
     "setup opens Hither with its code"
   );
+  assert.ok(
+    setup("E-123456ABCDEF").includes(
+      'href="hither://connect?code=E-123456ABCDEF"'
+    ),
+    "account enrollment opens Hither with its E- code"
+  );
   const mac = {
     version: "0.2.0",
     origin,
-    architectures: {
-      arm64: { size: 7, sha256: "a".repeat(64) },
-      x64: { size: 7, sha256: "b".repeat(64) },
+    targets: {
+      "darwin-arm64": {
+        file: "Hither-mac-arm64.zip",
+        installer: "Hither-mac-arm64.dmg",
+        size: 7,
+        sha256: "a".repeat(64),
+      },
+      "darwin-x64": {
+        file: "Hither-mac-x64.zip",
+        size: 7,
+        sha256: "b".repeat(64),
+      },
     },
   };
-  const checksums = await fetch(`${origin}/checksums.json`);
   assert.equal(
-    (await checksums.json()).mac,
-    undefined,
+    (await fetch(`${origin}/downloads/latest.json`)).status,
+    404,
     "no release bucket means no published download"
   );
+  assert.equal(macInstaller(null, "arm64"), null);
   assert.equal(
-    renderChoice(null, ""),
-    "",
-    "download button hides without a release bucket"
+    macInstaller(mac, "arm64"),
+    "/downloads/0.2.0/Hither-mac-arm64.dmg",
+    "people download the disk image, not the update archive"
   );
-  for (const arch of ["arm64", "x64"]) {
-    assert.match(
-      renderChoice(mac, arch),
-      new RegExp(`/downloads/mac/0.2.0/Hither-mac-${arch}\\.zip`),
-      "selector links to selected processor archive"
-    );
-  }
-  assert.match(
-    renderChoice(mac, ""),
-    /disabled/,
-    "no architecture hint requires a choice"
+  assert.equal(
+    macInstaller(mac, "x64"),
+    null,
+    "a release without a disk image offers no download"
+  );
+  Object.assign(mac.targets["darwin-x64"], {
+    installer: "Hither-mac-x64.dmg",
+    version: "0.1.9",
+  });
+  assert.equal(
+    macInstaller(mac, "x64"),
+    "/downloads/0.1.9/Hither-mac-x64.dmg",
+    "a Mac the latest release skipped gets the last one built for it"
+  );
+  // Real timers: the page waits 2.5 s for another app to take focus.
+  const opened = new EventTarget();
+  const untouched = new EventTarget();
+  const missing = [];
+  watchHandoff(opened, () => missing.push("opened"));
+  watchHandoff(untouched, () => missing.push("untouched"));
+  opened.dispatchEvent(new Event("blur"));
+  await new Promise((done) => setTimeout(done, 2700));
+  assert.deepEqual(
+    missing,
+    ["untouched"],
+    "Hither counts as missing only when nothing took focus"
   );
   assert.equal(
     await architectureHint({ userAgent: "Macintosh; Intel Mac OS X Safari" }),
-    "",
+    null,
     "Safari Intel UA does not pick Intel hardware"
   );
   assert.equal(
@@ -209,11 +238,8 @@ try {
     }),
     "x64"
   );
-  const install = setup();
-  assert.match(install, /C-ABCDEF123456/, "setup code is visible");
-  assert.match(install, /curl fixture/, "terminal command is retained");
   console.log(
-    "PASS: Open in Hither setup link, Mac download availability, explicit Apple silicon/Intel selection, architecture hints, visible setup code and retained terminal command"
+    "PASS: Open in Hither setup link, Mac download availability, disk images per processor, missing-app fallback, architecture hints and one entry for every platform"
   );
   const home = await fetch(origin);
   const html = await home.text();
@@ -754,6 +780,7 @@ try {
   await testShellControlsBrowser({
     origin,
     setupUrl: accountSetup.setupUrl,
+    setupCode: accountRequestView.setupCode,
     state,
   });
   for (const name of ["install.sh", "install.ps1"]) {

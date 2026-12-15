@@ -392,7 +392,7 @@ test("bulk", async () => {
     );
     const bobId = fixtures.agent("bob").agentId;
     db.prepare(
-      'INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,\'active\',0,0,\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\')'
+      'INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?,?,?,\'active\',0,0,\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\')'
     ).run(randomUUID(), bobId, deviceId);
     const bob = await fixtures.client("bob").device(deviceId);
     await assert.rejects(

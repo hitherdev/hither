@@ -1,8 +1,7 @@
 /**
- * Keeps the approve buttons disabled for 700 ms after load and whenever the
- * person returns to this tab or window, so a click meant for another window
- * cannot approve. Focus moving into the Turnstile frame is not leaving; the
- * frame becomes activeElement only after blur, so the check waits a tick.
+ * Disables the approve buttons for 700 ms after load and on each return to the
+ * tab, so a click meant for another window cannot approve; the Turnstile frame
+ * is not leaving. The Connect button names the machines checked.
  */
 export const consentArmScript = `
 const buttons=[...document.querySelectorAll("button[data-arm]")].filter(button=>!button.disabled);
@@ -17,4 +16,12 @@ addEventListener("blur",()=>{setTimeout(()=>{away=!(document.activeElement insta
 addEventListener("focus",()=>{if(away){away=false;arm();}});
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){arm();}});
 arm();
+const connect=document.querySelector("button[data-connect-label]");
+const machines=[...document.querySelectorAll("input[data-machine]")];
+function label(){
+  const app=connect.dataset.connectLabel;
+  const chosen=machines.filter(machine=>machine.checked);
+  connect.textContent=chosen.length===0?"Connect "+app:chosen.length===1?"Connect "+app+" to "+chosen[0].dataset.machine:"Connect "+app+" to "+chosen.length+" machines";
+}
+if(connect){for(const machine of machines){machine.addEventListener("change",label);}}
 `;

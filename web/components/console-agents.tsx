@@ -233,6 +233,27 @@ function AgentDetail({
           </Button>
         )}
       </header>
+      {agent.inAccount && agent.client && (
+        <Card asChild className="mb-[18px] p-[22px] text-[0.8125rem]">
+          <section>
+            <p className="text-muted-foreground mb-3 max-w-[76ch]">
+              Connect this app to another of your machines: the next time it
+              signs in to Hither, it shows the Connect screen with your machines
+              instead of going straight back. Its current access stays as it is
+              until you choose there.
+            </p>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={async () =>
+                await act("reconnect-agent", { agentId: agent.id })
+              }
+            >
+              Choose machines at next sign-in
+            </Button>
+          </section>
+        </Card>
+      )}
       {agent.inAccount && agent.webhooks.length > 0 && (
         <WebhookHostsCard webhooks={agent.webhooks} now={now} />
       )}

@@ -127,6 +127,30 @@ const explanations = {
       "The service couldn't look up your account session. Try a fresh connection from your client later. If it keeps failing, share the reference below.",
     stage: "Account session lookup",
   },
+  machine_limit_changed: {
+    title: "A machine's limit changed",
+    description:
+      "Someone at the machine changed what this account may give other agents while you were choosing. Return to your client and start Connect again to see the current limit.",
+    stage: "Machine access check",
+  },
+  exceeds_machine_limit: {
+    title: "That access needs approval on the machine",
+    description:
+      "You chose more than the machine lets this account give other agents. Connect with less, or ask someone at the machine to approve it there.",
+    stage: "Machine access check",
+  },
+  machine_not_shared: {
+    title: "That machine isn't available to share",
+    description:
+      "This account can't connect other agents to that machine. Someone at the machine needs to allow it, or set up this agent there.",
+    stage: "Machine access check",
+  },
+  invalid_machine_selection: {
+    title: "Choose some access for each machine",
+    description:
+      "Each machine you check needs at least one kind of access. Return to the approval page and choose again.",
+    stage: "Machine access check",
+  },
   invalid_request: {
     title: "The connection request couldn't be accepted",
     description:

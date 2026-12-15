@@ -24,110 +24,119 @@ if [ "$setup_code" = "--enroll" ]; then setup_code="${2:?Enrollment code require
 if [ -n "$setup_code" ]; then
   case "$setup_code" in *[!A-Z0-9]*) echo 'Invalid setup code.' >&2; exit 1 ;; esac
 fi
+case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) echo 'Use the Windows PowerShell installer on Windows.' >&2; exit 1 ;; esac
+case "$(uname -m)" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) echo 'Unsupported processor architecture.' >&2; exit 1 ;; esac
+if [ "$os" = darwin ]; then
+  IFS=. read -r macos_major macos_minor _ <<< "$(sw_vers -productVersion)"
+  if [ "$macos_major" -lt 13 ] || { [ "$macos_major" -eq 13 ] && [ "${macos_minor:-0}" -lt 5 ]; }; then
+    echo 'Hither needs macOS 13.5 or newer. Update macOS, then run setup again.' >&2
+    exit 1
+  fi
+fi
+target="${os}-${arch}"
 origin_suffix="$(printf '%s' "$base_url" | sha256 | cut -c 1-12)"
 install_dir="${HOME}/.local/share/hither/${origin_suffix}"
 bin_dir="${HOME}/.local/bin"
 mkdir -p "$install_dir" "$bin_dir"
-node_executable="$(command -v node || true)"
-# A portable Mac bundle needs the official runtime, not a Homebrew-linked Node.
-if [ "$(uname -s)" = Darwin ]; then node_executable=""; fi
-if [ -z "$node_executable" ] || ! "$node_executable" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 13) ? 0 : 1)' 2>/dev/null; then
-  runtime_version="v26.13.0"
-  case "$(uname -s)" in Darwin) runtime_os=darwin ;; Linux) runtime_os=linux ;; *) echo 'Use the Windows PowerShell installer on Windows.' >&2; exit 1 ;; esac
-  case "$(uname -m)" in arm64|aarch64) runtime_arch=arm64 ;; x86_64|amd64) runtime_arch=x64 ;; *) echo 'Unsupported processor architecture.' >&2; exit 1 ;; esac
-  if [ "$runtime_os" = darwin ]; then
-    IFS=. read -r macos_major macos_minor _ <<< "$(sw_vers -productVersion)"
-    if [ "$macos_major" -lt 13 ] || { [ "$macos_major" -eq 13 ] && [ "${macos_minor:-0}" -lt 5 ]; }; then
-      echo 'Hither needs macOS 13.5 or newer, or Node 22.13 or newer already installed. Update macOS or install Node, then run setup again.' >&2
-      exit 1
-    fi
-  fi
-  runtime_name="node-${runtime_version}-${runtime_os}-${runtime_arch}"
-  node_executable="${install_dir}/runtime/${runtime_name}/bin/node"
-  if [ ! -x "$node_executable" ]; then
-    runtime_temp="$(mktemp -d)"
-    trap 'rm -rf "$runtime_temp"' EXIT
-    echo 'Installing a private runtime for Hither. No system Node installation is needed.'
-    curl -fsSL "https://nodejs.org/dist/${runtime_version}/${runtime_name}.tar.gz" -o "${runtime_temp}/node.tar.gz"
-    curl -fsSL "https://nodejs.org/dist/${runtime_version}/SHASUMS256.txt" -o "${runtime_temp}/checksums"
-    runtime_expected="$(awk -v name="${runtime_name}.tar.gz" '$2 == name { print $1 }' "${runtime_temp}/checksums")"
-    runtime_actual="$(sha256 "${runtime_temp}/node.tar.gz")"
-    test -n "$runtime_expected" && test "$runtime_expected" = "$runtime_actual" || { echo 'Runtime checksum mismatch.' >&2; exit 1; }
-    tar -xzf "${runtime_temp}/node.tar.gz" -C "$runtime_temp"
-    # Node 25 and later need libatomic on Linux, which minimal systems lack.
-    "${runtime_temp}/${runtime_name}/bin/node" --version >/dev/null 2>&1 || {
-      echo 'The runtime cannot start on this computer. On Linux, install libatomic (Debian or Ubuntu: sudo apt install libatomic1; Fedora: sudo dnf install libatomic), or install Node 22.13 or newer, then run setup again.' >&2
-      exit 1
-    }
-    mkdir -p "${install_dir}/runtime"
-    if [ ! -d "${install_dir}/runtime/${runtime_name}" ]; then
-      mv "${runtime_temp}/${runtime_name}" "${install_dir}/runtime/${runtime_name}"
-    fi
-    node_executable="${install_dir}/runtime/${runtime_name}/bin/node"
-  fi
+work="$(mktemp -d "${install_dir}/.install-XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+# latest.json holds the signed manifest as escaped JSON text. The helper
+# checks its signature on every update; setup trusts the deployment's HTTPS.
+curl --fail --silent --show-error --location "${base_url}/downloads/latest.json" -o "${work}/latest.json"
+manifest="$(tr -d '\\\n' < "${work}/latest.json")"
+version="$(printf '%s' "$manifest" | grep -o '"version":"[0-9]*\.[0-9]*\.[0-9]*"' | head -n 1 | cut -d '"' -f 4)"
+entry="$(printf '%s' "$manifest" | grep -o "\"${target}\":{[^}]*}" | head -n 1 || true)"
+file="$(printf '%s' "$entry" | grep -o '"file":"[^"]*"' | cut -d '"' -f 4)"
+# A release can skip a target, whose entry then names an earlier version.
+own_version="$(printf '%s' "$entry" | grep -o '"version":"[0-9]*\.[0-9]*\.[0-9]*"' | cut -d '"' -f 4 || true)"
+version="${own_version:-$version}"
+expected="$(printf '%s' "$entry" | grep -o '"sha256":"[0-9a-f]\{64\}"' | cut -d '"' -f 4)"
+if [ -z "$version" ] || [ -z "$file" ] || [ -z "$expected" ]; then
+  echo "This Hither deployment has no helper release for ${target} yet." >&2
+  exit 1
 fi
-curl --fail --silent --show-error --location "${base_url}/hither-daemon.mjs" -o "${install_dir}/hither-daemon.mjs.tmp"
-curl --fail --silent --show-error --location "${base_url}/checksums.json" -o "${install_dir}/checksums.json.tmp"
-expected="$("$node_executable" -e 'const fs=require("fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).daemonSha256)' "${install_dir}/checksums.json.tmp")"
-actual="$(sha256 "${install_dir}/hither-daemon.mjs.tmp")"
-test "$expected" = "$actual" || { echo 'Download checksum mismatch.' >&2; exit 1; }
-mv "${install_dir}/hither-daemon.mjs.tmp" "${install_dir}/hither-daemon.mjs"
-mv "${install_dir}/checksums.json.tmp" "${install_dir}/checksums.json"
-# The menu-bar icon is optional; a failed download never stops the install.
-case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) tray_key=darwin-arm64 ;; Darwin-x86_64) tray_key=darwin-x64 ;;
-  Linux-aarch64|Linux-arm64) tray_key=linux-arm64 ;; Linux-x86_64) tray_key=linux-x64 ;;
-  *) tray_key="" ;;
-esac
-if [ -n "$tray_key" ]; then
-  mkdir -p "${install_dir}/tray"
-  if curl --fail --silent --location "${base_url}/tray/${tray_key}/tray" -o "${install_dir}/tray/tray.tmp"; then
-    tray_expected="$("$node_executable" -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log((c.traySha256||{})[process.argv[2]]||"")' "${install_dir}/checksums.json" "$tray_key")"
-    tray_actual="$(sha256 "${install_dir}/tray/tray.tmp")"
-    if [ -n "$tray_expected" ] && [ "$tray_expected" = "$tray_actual" ]; then
-      chmod 755 "${install_dir}/tray/tray.tmp" && mv "${install_dir}/tray/tray.tmp" "${install_dir}/tray/hither-tray"
-    else
-      rm -f "${install_dir}/tray/tray.tmp"
-    fi
+case "$file" in */*|*..*) echo 'Invalid release manifest.' >&2; exit 1 ;; esac
+echo "Installing the Hither helper ${version}."
+curl --fail --silent --show-error --location "${base_url}/downloads/${version}/${file}" -o "${work}/${file}"
+test "$(sha256 "${work}/${file}")" = "$expected" || { echo 'Download checksum mismatch.' >&2; exit 1; }
+
+if [ "$os" = darwin ]; then
+  # A signed app: ditto keeps its signature intact.
+  /usr/bin/ditto -x -k "${work}/${file}" "${work}/app"
+  test -x "${work}/app/Hither.app/Contents/MacOS/Hither" || { echo 'Invalid Hither app archive.' >&2; exit 1; }
+  # Applications, like the disk image; a separate setup keeps its own copy.
+  apps="$install_dir"
+  if [ "$base_url" = 'https://hither.dev' ] && [ -z "${HITHER_STATE_DIR:-}" ]; then
+    apps=/Applications
+    if [ ! -w "$apps" ]; then apps="${HOME}/Applications"; mkdir -p "$apps"; fi
   fi
-fi
-# The Mac app icon is cosmetic too; the helper copies it into its app bundle.
-if [ "$(uname -s)" = Darwin ]; then
-  if curl --fail --silent --location "${base_url}/brand/AppIcon.icns" -o "${install_dir}/AppIcon.icns.tmp"; then
-    icon_expected="$("$node_executable" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).appIconSha256||"")' "${install_dir}/checksums.json")"
-    if [ -n "$icon_expected" ] && [ "$icon_expected" = "$(sha256 "${install_dir}/AppIcon.icns.tmp")" ]; then
-      mv "${install_dir}/AppIcon.icns.tmp" "${install_dir}/AppIcon.icns"
-    else
-      rm -f "${install_dir}/AppIcon.icns.tmp"
-    fi
+  if [ -d "${apps}/Hither.app" ]; then
+    mv "${apps}/Hither.app" "${work}/previous.app"
   fi
+  /usr/bin/ditto "${work}/app/Hither.app" "${apps}/Hither.app"
+  # Open in Hither links work at once, without waiting for Spotlight.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${apps}/Hither.app" || true
+  executable="${apps}/Hither.app/Contents/MacOS/Hither"
+  echo "Hither is in ${apps}."
+else
+  release="${install_dir}/releases/${version}"
+  if [ ! -x "${release}/hither" ]; then
+    mkdir -p "${work}/release" "${install_dir}/releases"
+    tar -xzf "${work}/${file}" -C "${work}/release"
+    test -x "${work}/release/hither" || { echo 'Invalid Hither release archive.' >&2; exit 1; }
+    "${work}/release/hither" --version >/dev/null || { echo 'The Hither helper cannot start on this computer.' >&2; exit 1; }
+    rm -rf "$release"
+    mv "${work}/release" "$release"
+  fi
+  ln -sfn "releases/${version}" "${install_dir}/current.tmp"
+  mv -T "${install_dir}/current.tmp" "${install_dir}/current"
+  executable="${install_dir}/current/hither"
 fi
+
 state_dir="${HITHER_STATE_DIR:-${HOME}/.hither}"
 if [ -z "${HITHER_STATE_DIR:-}" ] && [ -f "${state_dir}/device.json" ]; then
-  saved_url="$("$node_executable" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).url)' "${state_dir}/device.json")"
+  saved_url="$(tr -d '\n' < "${state_dir}/device.json" | grep -o '"url": *"[^"]*"' | head -n 1 | cut -d '"' -f 4)"
   if [ "$saved_url" != "$base_url" ]; then state_dir="${HOME}/.hither/connections/${origin_suffix}"; fi
 fi
-# Keep npm/npx discoverable after the helper moves into its own runtime.
-export HITHER_RUNTIME_DIR="$(dirname "$node_executable")"
-node_executable="$("$node_executable" "${install_dir}/hither-daemon.mjs" service prepare)"
-daemon="${install_dir}/hither-daemon.mjs"
-if [ "$(uname -s)" = Darwin ]; then daemon="${install_dir}/Hither.app/Contents/Resources/hither-daemon.mjs"; fi
 launcher="${bin_dir}/hither"
 if [ "$state_dir" != "${HOME}/.hither" ]; then state_suffix="$(printf %s "$state_dir" | sha256 | cut -c 1-12)"; launcher="${bin_dir}/hither-${state_suffix}"; fi
-printf '#!/usr/bin/env bash\nexport HITHER_STATE_DIR=%q\nexport HITHER_URL=%q\nexport HITHER_RUNTIME_DIR=%q\nexec %q %q "$@"\n' "$state_dir" "$base_url" "$HITHER_RUNTIME_DIR" "$node_executable" "$daemon" > "$launcher"
+printf '#!/usr/bin/env bash\nexport HITHER_STATE_DIR=%q\nexport HITHER_URL=%q\nexec %q "$@"\n' "$state_dir" "$base_url" "$executable" > "$launcher"
 chmod 700 "$launcher"
-if [ "${1:-}" != "" ]; then
-  if [ "$1" = "--enroll" ]; then
-    "$launcher" enroll "${2:?Enrollment code required}"
-  else
-    HITHER_URL="$base_url" "$launcher" pair "$1"
+missing=''
+# The window, tray and desktop Stop control need these X11 keyboard libraries.
+if [ "$os" = linux ] && [ -n "${DISPLAY:-}" ] && command -v ldconfig >/dev/null 2>&1; then
+  for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+    ldconfig -p 2>/dev/null | grep -F "$library" >/dev/null || missing="${missing} ${library}"
+  done
+  if [ -n "$missing" ]; then
+    printf '  The Hither window needs%s. On Debian or Ubuntu: sudo apt install libxkbcommon-x11-0 libxcb-xkb1\n' "$missing"
   fi
 fi
-# Start the helper after pairing, and repair it on reinstall without a new code.
+paired=0
+if [ -n "$setup_code" ]; then
+  window=0
+  if [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}$missing" ] && { [ "$os" = darwin ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }; then
+    window=1
+  fi
+  if [ "$1" = "--enroll" ]; then
+    HITHER_SETUP_WINDOW="$window" "$launcher" enroll "$setup_code" || paired=$?
+  else
+    HITHER_SETUP_WINDOW="$window" "$launcher" pair "$setup_code" || paired=$?
+  fi
+fi
+# Start the installed helper even when the code was refused: an earlier version
+# may still be running.
 if [ -f "${state_dir}/device.json" ]; then "$launcher" service install; fi
+# The new version answers by now, so what earlier setups left can go.
+if [ "$os" = linux ]; then
+  rm -rf "${install_dir}/runtime" "${install_dir}/tray" "${install_dir}/hither-daemon.mjs" "${install_dir}/checksums.json"
+elif [ "$apps" != "$install_dir" ]; then
+  rm -rf "$install_dir"
+fi
+if [ "$paired" -ne 0 ]; then exit "$paired"; fi
 command_name="$(basename "$launcher")"
 if [ "$(command -v "$command_name" || true)" != "$launcher" ]; then
   printf -v command_name '%q' "$launcher"
 fi
 printf '  Check it:    %s status\n  Disconnect:  %s revoke\n' "$command_name" "$command_name"
-

@@ -15,6 +15,29 @@ import { test } from "vite-plus/test";
 test("journal", async () => {
   const state = await mkdtemp(join(tmpdir(), "hither-journal-"));
   process.env.HITHER_STATE_DIR = state;
+  // What pairing records when the person approves the test connection here.
+  await writeFile(
+    join(state, "approvals.json"),
+    JSON.stringify({
+      grants: {
+        test: {
+          agentName: "Journal",
+          permissions: {
+            read: "all",
+            write: "all",
+            terminal: "sandboxed",
+            browser: true,
+            mcp: false,
+            desktop: false,
+          },
+          expiresAt: null,
+          mcpServers: null,
+          folders: { allow: [], block: [] },
+        },
+      },
+      sharing: null,
+    })
+  );
   // File tools never write inside the helper's state folder.
   const written = await mkdtemp(join(tmpdir(), "hither-journal-files-"));
   try {
@@ -313,6 +336,34 @@ test("journal", async () => {
       }
     }
     assert.deepEqual(await readdir(join(state, "results")), beforeReads);
+    // Checks that change nothing write no receipt either.
+    const checks = [
+      [
+        "upload-preflight",
+        "bulk.upload",
+        { path: join(written, "preflight.bin"), size: 1 },
+        policy,
+      ],
+      [
+        "browser-profiles",
+        "browser.call",
+        { name: "profiles/list" },
+        { ...policy, permissions: { ...policy.permissions, browser: true } },
+      ],
+    ];
+    for (const [id, operation, args, checkPolicy] of checks) {
+      const reply = await deliver(
+        { ...call(id), operation, args, policy: checkPolicy },
+        {}
+      );
+      assert.equal(reply.ok, true, reply.error);
+      assert.equal((await resolve(id)).result.state, "unknown");
+    }
+    assert.deepEqual(
+      await readdir(join(state, "results")),
+      beforeReads,
+      "upload preflight and profile listing leave no receipt"
+    );
     for (const args of [
       { name: "take_screenshot", arguments: { filePath: "out.png" } },
       { name: "take_screenshot", arguments: { output: "out.png" } },
@@ -477,7 +528,12 @@ test("journal", async () => {
       {
         ...call("journal-upload-failure"),
         operation: "bulk.upload",
-        args: { path: join(state, "upload.bin"), size: 1 },
+        args: {
+          path: join(state, "upload.bin"),
+          size: 1,
+          transferId: crypto.randomUUID(),
+          endpoint: "/api/transfers/unused",
+        },
       },
       {}
     );

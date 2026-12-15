@@ -23,7 +23,7 @@ test("do jobs edge cases", async () => {
     helperProtocolVersion
   );
   db.prepare(
-    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?1,?2,?3,'active',0,0,?4,?5,?5)"
   ).run(grant, identity.agentId, device, access, access);
 
   // 1. REST /api/invoke refuses requestId with whitespace so handles stay valid.

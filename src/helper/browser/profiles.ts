@@ -41,7 +41,6 @@ const profileSchema = z.object({
   source: z.string(),
   importedAt: z.string(),
   executable: z.string().refine(isAbsolute),
-  defaultCopy: z.boolean().optional(),
   sourceProfile: z.string().optional(),
 });
 export type ImportedProfile = z.infer<typeof profileSchema>;
@@ -259,7 +258,8 @@ export interface ImportOptions {
   context?: SourceEnvironment;
   approve?: typeof confirm;
   openBrowser?: typeof openCookieBrowser;
-  defaultCopy?: boolean;
+  /** Make this copy the one agents use when a call names no profile. */
+  select?: boolean;
   replaceId?: string;
   sourceDirectory?: string;
 }
@@ -305,13 +305,13 @@ export async function importBrowserSession(
       name: `${source.name} · ${profile.name}`,
       source: source.id,
       executable,
-      defaultCopy: options.defaultCopy,
       sourceProfile: profile.directory,
     },
     read,
     options.openBrowser ?? openCookieBrowser,
     await readBrowserData(source, profile, context.home),
-    options.replaceId
+    options.replaceId,
+    options.select === true
   );
 }
 
@@ -388,7 +388,8 @@ async function saveImportedSession(
   read: CookieRead,
   open: typeof openCookieBrowser,
   data: BrowserData,
-  replaceId?: string
+  replaceId?: string,
+  select = false
 ) {
   const id = replaceId ?? randomUUID();
   const directory = join(profilesRoot, `.${id}-${randomUUID()}`);
@@ -421,6 +422,9 @@ async function saveImportedSession(
       { mode: 0o600 }
     );
     await installProfile(directory, id, replaceId !== undefined);
+    if (select) {
+      await selectProfile(id);
+    }
     return {
       id,
       name: metadata.name,
@@ -460,18 +464,55 @@ export async function removeImportedProfile(
     throw new Error("browser_removal_denied");
   }
   await rm(profileDirectory(id), { recursive: true });
+  // The person removed the copy agents used: they get the blank browser,
+  // as the person chose, never another copy.
+  if ((await readSelection()) === id) {
+    await selectProfile("blank");
+  }
 }
 
-export async function defaultBrowserProfile(): Promise<
-  ImportedProfile | undefined
-> {
-  for (const profile of await listImportedProfiles()) {
-    const metadata = await readImportedProfile(profile.id);
-    if (metadata.defaultCopy) {
-      return metadata;
+const selectionPath = () => join(profilesRoot, "selected");
+
+async function readSelection(): Promise<string | undefined> {
+  try {
+    return (await readFile(selectionPath(), "utf-8")).trim() || undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
     }
+    throw error;
   }
-  return undefined;
+}
+
+/**
+ * The copy agents use when a call names no profile, or undefined for the
+ * blank browser. A chosen copy that can't be read fails the call: Hither
+ * never falls back to another profile with different sign-ins.
+ */
+export async function selectedProfile(): Promise<ImportedProfile | undefined> {
+  const id = await readSelection();
+  if (id === undefined || id === "blank") {
+    return undefined;
+  }
+  try {
+    return await readImportedProfile(id);
+  } catch (error) {
+    throw new Error(
+      "browser_profile_missing: The browser copy the person chose for agents on this machine can't be read. Nothing was sent. Ask them to choose Start blank or copy sign-ins again in Hither.",
+      { cause: error }
+    );
+  }
+}
+
+/** The person's choice, at the machine, of what agents use by default. */
+export async function selectProfile(id: string): Promise<void> {
+  if (id !== "blank") {
+    await readImportedProfile(id);
+  }
+  await mkdir(profilesRoot, { recursive: true, mode: 0o700 });
+  const temporary = `${selectionPath()}.${process.pid}.tmp`;
+  await writeFile(temporary, id, { mode: 0o600 });
+  await rename(temporary, selectionPath());
 }
 
 async function installProfile(

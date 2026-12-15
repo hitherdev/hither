@@ -28,13 +28,19 @@ Terminal can reach what the other permissions cover. With Terminal on, an agent 
 
 The Terminal sandbox doesn't apply to Desktop or MCP servers. They act with your full user access, so turn them on only for agents you trust.
 
+## Connect agents without a visit
+
+Adding a machine to your account asks, one item at a time, what the account may give other agents from the Connect screen. Nothing is shared unless you say yes, and MCP access is a choice of servers. On the Connect screen you choose the same or less. Neither the Connect screen nor the dashboard can go past what you approved on the machine, folder rules included: the dashboard may allow fewer folders or block more, never allow a folder outside the approved ones or lift an approved block. The helper rechecks every call against its own record of what you approved there. A shared MCP server whose configuration changes (another key, account header or URL query) pauses for those connections until you share it again with `hither sharing change`.
+
+Anyone signed in to the account can then connect agents within that limit. Keep it as small as the work needs. `hither sharing change` lowers it, which narrows those connections at once; raising it never widens a connection that already exists. `hither sharing stop` ends every connection made this way. Other Hither accounts always need setup at the machine.
+
 ## The Terminal sandbox
 
 By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). They read and change files only where Files allows, plus the temp folder, and can reach the internet. They can't modify shell startup files or reach your local network.
 
 Whatever you allow, file tools and sandboxed commands never open `.env` files, SSH keys, cloud and Git credentials, browser data, Claude/Codex credential folders or Hither's own files. Templates named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` stay readable. On Linux, sandboxed commands may still read `.env` files deep in your home folder outside the folder they run in. Secrets stored elsewhere may still be readable. When the sandbox blocks something, the agent sees what was refused and should tell you.
 
-Full access lifts those limits for one lasting connection. The machine asks you separately, and the answer defaults to No. You can change it later in the dashboard. Windows has no sandbox yet, so there it asks whether to allow Terminal at all.
+Full access lifts those limits for one lasting connection. The machine asks you separately, and the answer defaults to No. You can turn it off later in the dashboard; turning it on again past what you approved needs the machine. Windows has no sandbox yet, so there it asks whether to allow Terminal at all.
 
 ## Privacy
 
@@ -51,6 +57,7 @@ That leaves us little to go on when something breaks. If you report a bug or sen
 | One connection | **Disconnect** on its setup page |
 | One agent on this machine | **Remove** in the Hither icon's menu |
 | An agent on your account | Remove it in the [dashboard]({{origin}}/dashboard) |
+| Agents your account connected without a visit | `hither sharing stop` on the machine |
 | Every agent on this machine | `hither revoke` on the machine |
 | One running command | **Sessions** in the Hither icon's menu, or `hither sessions kill ID` |
 

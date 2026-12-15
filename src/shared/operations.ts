@@ -328,10 +328,26 @@ export function isReadOnlyCall(operation: string, args: unknown): boolean {
   );
 }
 
-/** Only operations with a helper receipt need a delivery acknowledgement. */
+/** An upload's destination check, sent before the transfer has an ID or bytes. */
+function isUploadCheck(operation: string, args: unknown): boolean {
+  return (
+    operation === "bulk.upload" &&
+    (typeof args !== "object" ||
+      args === null ||
+      !("transferId" in args) ||
+      args.transferId === undefined)
+  );
+}
+
+/**
+ * Whether a call sent to the helper keeps a receipt there, so resolve can
+ * report its outcome. Only those replies need a delivery acknowledgement.
+ */
 export function isJournaledCall(operation: string, args: unknown): boolean {
   return (
-    Object.hasOwn(operations, operation) && !isReadOnlyCall(operation, args)
+    Object.hasOwn(operations, operation) &&
+    !isReadOnlyCall(operation, args) &&
+    !isUploadCheck(operation, args)
   );
 }
 

@@ -211,6 +211,74 @@ test("file query", async () => {
       Date.now = searchClock;
     }
     await rm(wideDirectory, { recursive: true });
+
+    // Descending into a folder never reopens and rereads its parent: work
+    // grows with the tree, and no folder stays open after a page, complete or not.
+    const siblings = join(root, "siblings");
+    await mkdir(siblings);
+    for (let index = 0; index < 100; index++) {
+      await mkdir(join(siblings, String(index)));
+    }
+    const { Dir } = await import("node:fs");
+    const { read: originalRead, close: originalClose } = Dir.prototype;
+    const iterate = Dir.prototype[Symbol.asyncIterator];
+    const opened = new Set();
+    let reads = 0;
+    Dir.prototype.read = function read(...args) {
+      reads++;
+      opened.add(this);
+      return originalRead.apply(this, args);
+    };
+    Dir.prototype[Symbol.asyncIterator] = async function* countedEntries() {
+      opened.add(this);
+      for await (const entry of iterate.call(this)) {
+        reads++;
+        yield entry;
+      }
+      reads++;
+    };
+    Dir.prototype.close = function close(...args) {
+      opened.delete(this);
+      return originalClose.apply(this, args);
+    };
+    try {
+      const walked = await call("files.search", {
+        path: siblings,
+        mode: "names",
+        query: "absent",
+        depth: 2,
+      });
+      assert.equal(walked.status, "complete");
+      // 100 entries and an end in the parent, an end in each child.
+      assert.equal(reads, 201, "a wide tree reads each entry once");
+      assert.equal(opened.size, 0, "a complete walk closes every folder");
+      reads = 0;
+      let page = await call("files.list", {
+        path: siblings,
+        depth: 2,
+        limit: 7,
+      });
+      assert.equal(opened.size, 0, "a partial page closes every folder");
+      const listed = [...page.entries];
+      while (page.cursor) {
+        page = await call("files.list", {
+          path: siblings,
+          depth: 2,
+          limit: 7,
+          cursor: page.cursor,
+        });
+        listed.push(...page.entries);
+        assert.equal(opened.size, 0);
+      }
+      assert.equal(new Set(listed.map((e) => e.path)).size, 100);
+      assert.equal(listed.length, 100, "pages neither repeat nor drop entries");
+    } finally {
+      Dir.prototype.read = originalRead;
+      Dir.prototype.close = originalClose;
+      Dir.prototype[Symbol.asyncIterator] = iterate;
+    }
+    await rm(siblings, { recursive: true });
+
     const search = await call("files.search", { path: root, query: "absent" });
     assert.equal(search.matches.length, 0);
     assert.equal(search.status, "partial");

@@ -6,7 +6,7 @@ import { useState } from "react";
 import { consoleRequest } from "../lib/console-client";
 import type { Enrollment, ConsoleData } from "../lib/console-client";
 import { useVisitor } from "../lib/visitor";
-import { InstallCommand } from "./connection-setup";
+import { InstallHelper } from "./install-helper";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
 
@@ -88,7 +88,8 @@ export function EnrollComputer({
             Add a computer
           </Dialog.Title>
           <Dialog.Description className="text-muted-foreground mt-2 mr-10 mb-[22px] max-w-[76ch] text-[0.75rem]">
-            Run setup on the computer you want to add.
+            Run setup on the computer you want to add. Agents already connected
+            there keep their access.
           </Dialog.Description>
           <Dialog.Close asChild>
             <Button
@@ -153,13 +154,10 @@ function EnrollmentSteps({
 }) {
   return (
     <div>
-      <InstallCommand
-        tone="console"
+      <InstallHelper
         setupCode={pending.setupCode}
         command={pending.installCommand}
         windowsCommand={pending.windowsInstallCommand}
-        accountManagement
-        existingCommand={pending.existingCommand}
         phone={phone}
       />
       <Alert role="status" className="mt-5">

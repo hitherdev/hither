@@ -244,19 +244,169 @@ test("console", async () => {
     mcp: true,
     desktop: true,
   };
-  db.prepare(
-    `UPDATE connections SET requested_permissions='{"read": "all","write": "off","terminal":"off","browser":false,"mcp":false}' WHERE id=?`
-  ).run(grant.grantId);
+  const storedFolders = () =>
+    db
+      .prepare(
+        "SELECT folder_id, mode FROM connection_folders WHERE connection_id=? ORDER BY folder_id"
+      )
+      .all(grant.grantId);
+  const foldersBefore = storedFolders();
+  const before = storedPermissions();
+  await assert.rejects(
+    act("permissions", {
+      grantId: grant.grantId,
+      permissions: everything,
+      allow: [],
+      block: [],
+    }),
+    (error) => error.message === "local_approval_required",
+    "The account can never widen past what the machine approved"
+  );
+  assert.deepEqual(storedPermissions(), before);
+  assert.deepEqual(
+    storedFolders(),
+    foldersBefore,
+    "A refused edit keeps folders"
+  );
+  const approvedAtMachine = JSON.parse(
+    db
+      .prepare("SELECT approved_permissions FROM connections WHERE id=?")
+      .get(grant.grantId).approved_permissions
+  );
+  assert.equal(approvedAtMachine.terminal, "sandboxed");
+  // An edit that updates no row also writes no folders.
+  await assert.rejects(
+    act("permissions", {
+      grantId: historyIds[0],
+      ...permissions,
+    }),
+    (error) => error.message === "connection_inactive"
+  );
+  assert.deepEqual(
+    db
+      .prepare("SELECT * FROM connection_folders WHERE connection_id=?")
+      .all(historyIds[0]),
+    []
+  );
+  // Stored JSON in another key order still matches field by field.
+  db.prepare("UPDATE connections SET approved_permissions=? WHERE id=?").run(
+    JSON.stringify(
+      Object.fromEntries(Object.entries(approvedAtMachine).toReversed())
+    ),
+    grant.grantId
+  );
+  await act("permissions", { grantId: grant.grantId, ...permissions });
+  assert.deepEqual(storedPermissions(), permissions.permissions);
+  // A machine change in another key order is not a stale write.
+  const machineChange = await api(
+    "/api/device/connections/permissions",
+    {
+      grantId: grant.grantId,
+      permissions: { ...permissions.permissions, read: "all" },
+      expectedPermissions: Object.fromEntries(
+        Object.entries(storedPermissions()).toReversed()
+      ),
+    },
+    d1.token
+  );
+  assert.equal(machineChange.status, 200, JSON.stringify(machineChange));
+  assert.equal(storedPermissions().read, "all");
+  const staleMachine = await api(
+    "/api/device/connections/permissions",
+    {
+      grantId: grant.grantId,
+      permissions: permissions.permissions,
+      expectedPermissions: permissions.permissions,
+    },
+    d1.token
+  );
+  assert.equal(staleMachine.error, "connection_permissions_changed");
+  assert.equal(
+    storedPermissions().read,
+    "all",
+    "A stale change writes nothing"
+  );
+  // Approving at the machine keeps the folder rules in force, as paths. The
+  // account may narrow them, never allow a folder outside them or lift one
+  // of their blocks, whatever saved folder IDs it names.
+  const narrowed = await api(
+    "/api/device/connections/permissions",
+    {
+      grantId: grant.grantId,
+      permissions: permissions.permissions,
+      expectedPermissions: storedPermissions(),
+    },
+    d1.token
+  );
+  assert.equal(narrowed.status, 200, JSON.stringify(narrowed));
+  const approvedFolders = () =>
+    JSON.parse(
+      db
+        .prepare("SELECT approved_folders FROM connections WHERE id=?")
+        .get(grant.grantId).approved_folders
+    );
+  assert.deepEqual(approvedFolders(), {
+    allow: ["~/Documents/Receipts"],
+    block: ["~/Documents/Receipts/private"],
+  });
+  const listed = await api("/api/device/connections", {}, d1.token);
+  assert.deepEqual(
+    listed.connections.find((c) => c.grantId === grant.grantId).folders,
+    approvedFolders(),
+    "the helper records the rules it lists"
+  );
+  const documents = await act("folder", {
+    deviceId: d1.id,
+    name: "Documents",
+    path: "~/Documents",
+  });
+  const taxes = await act("folder", {
+    deviceId: d1.id,
+    name: "Taxes",
+    path: "~/Documents/Receipts/taxes",
+  });
+  const sibling = await act("folder", {
+    deviceId: d1.id,
+    name: "Receipts copy",
+    path: "~/Documents/Receipts-old",
+  });
+  for (const [allow, block, why] of [
+    [[documents.id], [blocked.id], "a wider allowed folder"],
+    [[sibling.id], [blocked.id], "a folder that only shares a prefix"],
+    [[folder.id], [], "a lifted block"],
+    [[folder.id], [taxes.id], "a block moved elsewhere"],
+  ]) {
+    await assert.rejects(
+      act("permissions", {
+        grantId: grant.grantId,
+        permissions: permissions.permissions,
+        allow,
+        block,
+      }),
+      (error) => error.message === "local_approval_required",
+      why
+    );
+  }
+  assert.deepEqual(storedFolders(), foldersBefore, "refusals write nothing");
+  await act("permissions", {
+    grantId: grant.grantId,
+    permissions: permissions.permissions,
+    allow: [taxes.id],
+    block: [blocked.id, documents.id],
+  });
+  await act("permissions", { grantId: grant.grantId, ...permissions });
+  assert.deepEqual(storedFolders(), foldersBefore, "narrow, then restore");
+  // Approval at the machine raises the maximum; the account can then use it.
+  db.prepare("UPDATE connections SET approved_permissions=? WHERE id=?").run(
+    JSON.stringify(everything),
+    grant.grantId
+  );
   await act("permissions", {
     grantId: grant.grantId,
     ...permissions,
     permissions: everything,
   });
-  assert.deepEqual(
-    storedPermissions(),
-    everything,
-    "The owner can grant more than the agent asked for"
-  );
+  assert.deepEqual(storedPermissions(), everything);
   db.prepare("UPDATE connections SET access_expires_at=? WHERE id=?").run(
     Date.now() + 3_600_000,
     grant.grantId
@@ -292,6 +442,37 @@ test("console", async () => {
   db.prepare("UPDATE devices SET protocol=?").run(helperProtocolVersion);
   assert.equal((await invoke(d1.id, "files.read")).status, 200);
   assert.equal((await invoke(d2.id, "files.read")).status, 200);
+  // The Worker compares the folder rules it sends with the approved paths, so
+  // rules changed outside the account's checked edit stop the grant instead.
+  const tampered = [
+    [
+      "UPDATE device_folders SET path='~' WHERE id=?",
+      folder.id,
+      "UPDATE device_folders SET path='~/Documents/Receipts' WHERE id=?",
+      "an allowed folder's path moved wider",
+    ],
+    [
+      "DELETE FROM connection_folders WHERE folder_id=?",
+      blocked.id,
+      `INSERT INTO connection_folders(connection_id,folder_id,mode) VALUES('${grant.grantId}',?,'block')`,
+      "a block removed",
+    ],
+  ];
+  db.prepare("UPDATE connections SET approved_permissions=? WHERE id=?").run(
+    JSON.stringify(permissions.permissions),
+    grant.grantId
+  );
+  assert.equal((await invoke(d1.id, "files.read")).status, 200);
+  for (const [change, id, undo, why] of tampered) {
+    db.prepare(change).run(id);
+    assert.notEqual((await invoke(d1.id, "files.read")).status, 200, why);
+    db.prepare(undo).run(id);
+  }
+  assert.equal((await invoke(d1.id, "files.read")).status, 200);
+  db.prepare("UPDATE connections SET approved_permissions=? WHERE id=?").run(
+    JSON.stringify(everything),
+    grant.grantId
+  );
   assert.equal((await invoke(other.id, "files.read")).status, 403);
   assert.equal((await invoke(d1.id, "files.write")).status, 400); // Missing content fails before permission checks.
   const namespace = env.DEVICES;
@@ -700,6 +881,405 @@ test("console", async () => {
   );
   console.log(
     "PASS: socket protocol gates dispatch independently of D1 metadata; live connections remain visible and editable alongside capped, ordered history; account isolation, enrollment, permissions, revocation and disconnecting a computer's agents; paged, private, shared-computer-scoped activity"
+  );
+  db.close();
+});
+
+test("same-account sharing", async () => {
+  const fixture = await workerFixture();
+  const {
+    db,
+    env,
+    fetch: backend,
+    helperProtocolVersion,
+    consoleRoute,
+    consoleSnapshot,
+  } = fixture;
+  const origin = "https://sharing.fixture.test";
+  const agents = agentFixture(fixture, origin);
+  const owner = randomUUID();
+  const stranger = randomUUID();
+  for (const id of [owner, stranger]) {
+    db.prepare(
+      "INSERT INTO auth_user(id,name,email,createdAt,updatedAt) VALUES(?,?,?,?,?)"
+    ).run(id, "Owner", `${id}@example.test`, Date.now(), Date.now());
+  }
+  const revocations = [];
+  env.DEVICES = {
+    getByName: () => ({
+      revokeSessions: async (authority) => {
+        revocations.push(authority);
+      },
+      readiness: async () => "ready",
+      presence: async () => ({ online: true, connectedAt: Date.now() }),
+      executeOperation: async (call) =>
+        JSON.stringify({
+          id: call.id,
+          ok: true,
+          result: { policy: call.policy },
+        }),
+    }),
+  };
+  async function api(path, data, key) {
+    const response = await backend(origin + path, {
+      method: data ? "POST" : "GET",
+      headers: {
+        "Content-Type": "application/json",
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    });
+    return { status: response.status, ...(await response.json()) };
+  }
+  async function act(action, data, account = owner) {
+    const response = await consoleRoute(
+      new Request(`${origin}/api/console/${action}`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      }),
+      env,
+      account
+    );
+    return await response.json();
+  }
+  const none = {
+    read: "off",
+    write: "off",
+    terminal: "off",
+    browser: false,
+    desktop: false,
+    mcp: false,
+  };
+  const limit = { ...none, read: "all", terminal: "sandboxed", mcp: true };
+  const notes = { id: "notes-1", name: "Notes" };
+  async function enroll(account, limits) {
+    const sharing = limits && { folders: { allow: [], block: [] }, ...limits };
+    const request = await act("enrollment", {}, account);
+    const inspect = await api("/api/enrollment/inspect", {
+      code: request.code,
+    });
+    assert.equal(inspect.accountId, account);
+    const token = randomBytes(32).toString("hex");
+    const confirm = async (extra) =>
+      await api("/api/enrollment/confirm", {
+        code: request.code,
+        name: "Shared laptop",
+        deviceToken: token,
+        ...extra,
+      });
+    if (sharing) {
+      const other = account === owner ? stranger : owner;
+      assert.equal(
+        (await confirm({ sharing: { ...sharing, account: other } })).error,
+        "sharing_account_mismatch",
+        "A machine's limit only ever names the account it joins"
+      );
+    }
+    const claim = await confirm(
+      sharing ? { sharing: { ...sharing, account } } : {}
+    );
+    assert.equal(claim.status, 201, JSON.stringify(claim));
+    return { id: claim.deviceId, token };
+  }
+  const shared = await enroll(owner, {
+    revision: 1,
+    permissions: limit,
+    mcpServers: [notes],
+  });
+  const plain = await enroll(owner);
+  const theirs = await enroll(stranger, {
+    revision: 1,
+    permissions: limit,
+    mcpServers: [],
+  });
+  db.prepare("UPDATE devices SET protocol=?").run(helperProtocolVersion);
+
+  const pick = (device, fields = {}, revision = 1) => ({
+    [`machine:${device.id}`]: "on",
+    [`revision:${device.id}`]: String(revision),
+    ...fields,
+  });
+  const chosen = { [`read:${shared.id}`]: "all", [`mcp:${shared.id}`]: "on" };
+  let machines;
+  const agent = await agents.account(
+    "Remote agent",
+    owner,
+    null,
+    async (page, submit) => {
+      machines = page.machines;
+      for (const [fields, error] of [
+        [
+          pick(shared, { [`write:${shared.id}`]: "all" }),
+          "exceeds_machine_limit",
+        ],
+        [
+          pick(shared, { [`terminal:${shared.id}`]: "full" }),
+          "exceeds_machine_limit",
+        ],
+        [
+          pick(shared, { ...chosen, [`server:${shared.id}:payroll-2`]: "on" }),
+          "exceeds_machine_limit",
+        ],
+        [pick(shared, chosen, 0), "machine_limit_changed"],
+        [pick(shared), "invalid_machine_selection"],
+        [pick(plain, { [`read:${plain.id}`]: "all" }), "machine_not_shared"],
+        [pick(theirs, { [`read:${theirs.id}`]: "all" }), "machine_not_shared"],
+      ]) {
+        const refused = await submit(fields);
+        assert.notEqual(refused.status, 303, error);
+        assert.match(await refused.text(), new RegExp(error), error);
+      }
+      const accepted = await submit(
+        pick(shared, { ...chosen, [`server:${shared.id}:${notes.id}`]: "on" })
+      );
+      assert.equal(
+        (await submit({})).status !== 303,
+        true,
+        "A Connect screen is answered once"
+      );
+      return accepted;
+    }
+  );
+  assert.deepEqual(
+    machines.map((m) => [m.deviceId, m.revision, m.permissions, m.mcpServers]),
+    [[shared.id, 1, limit, [notes]]],
+    "The Connect screen offers only this account's machines that share"
+  );
+  const remote = db
+    .prepare("SELECT * FROM connections WHERE agent_id=?")
+    .get(agent.agentId);
+  assert.equal(remote.device_id, shared.id);
+  assert.equal(remote.trust_revision, 1);
+  assert.deepEqual(JSON.parse(remote.mcp_servers), [notes.id]);
+  const granted = { ...none, read: "all", mcp: true };
+  assert.deepEqual(JSON.parse(remote.permissions), granted);
+  const invoke = async (token = agent.token) =>
+    await api(
+      "/api/invoke",
+      {
+        deviceId: shared.id,
+        operation: "files.read",
+        args: { path: "~/a.txt" },
+        requestId: randomUUID(),
+      },
+      token
+    );
+  const policy = (await invoke()).result.policy;
+  assert.deepEqual(policy.trust, { account: owner, revision: 1 });
+  assert.deepEqual(policy.mcpServers, [notes.id]);
+  assert.deepEqual(policy.permissions, granted);
+
+  // Signing the same app in again goes straight back to it, as OAuth does,
+  // until the account asks for the Connect screen on purpose.
+  let shown = null;
+  const signIn = async () => {
+    shown = null;
+    return await agents.account(
+      "Remote agent",
+      owner,
+      agent.clientId,
+      async (page, submit) => {
+        shown = page;
+        return await submit({});
+      }
+    );
+  };
+  await signIn();
+  assert.equal(shown, null, "an approved app skips the page");
+  await assert.rejects(
+    act("reconnect-agent", { agentId: agent.agentId }, stranger),
+    (error) => error.message === "agent_not_found"
+  );
+  assert.deepEqual(await act("reconnect-agent", { agentId: agent.agentId }), {
+    reconnect: true,
+  });
+  assert.equal((await invoke()).status, 200, "its tokens keep working");
+  const again = await signIn();
+  assert.deepEqual(
+    shown.machines.find((m) => m.deviceId === shared.id).connected,
+    granted,
+    "the picker shows what the app already has there"
+  );
+  assert.deepEqual(
+    JSON.parse(
+      db
+        .prepare("SELECT permissions FROM connections WHERE id=?")
+        .get(remote.id).permissions
+    ),
+    granted,
+    "confirming without a change keeps its access"
+  );
+  assert.equal((await invoke(again.token)).status, 200);
+  await signIn();
+  assert.equal(shown, null, "one reconnect shows the page once");
+
+  // The machine sees who gave access and from which account.
+  const listed = await api("/api/device/connections", {}, shared.token);
+  assert.equal(
+    listed.connections.find(
+      (c) => c.grantId === remote.id || c.id === remote.id
+    ).grantedBy,
+    `${owner}@example.test`
+  );
+  assert.equal(listed.account.sharing, true);
+  const snapshot = await consoleSnapshot(env, owner);
+  assert.deepEqual(snapshot.devices.find((d) => d.id === shared.id).sharing, {
+    permissions: limit,
+    mcpServers: [notes],
+  });
+  assert.equal(snapshot.grants.find((g) => g.id === remote.id).remote, true);
+
+  // The dashboard narrows within what the account was allowed, never more.
+  await assert.rejects(
+    act("permissions", {
+      grantId: remote.id,
+      permissions: { ...granted, terminal: "full" },
+      allow: [],
+      block: [],
+    }),
+    (error) => error.message === "local_approval_required"
+  );
+  await act("permissions", {
+    grantId: remote.id,
+    permissions: { ...granted, mcp: false },
+    allow: [],
+    block: [],
+  });
+  await act("permissions", {
+    grantId: remote.id,
+    permissions: granted,
+    allow: [],
+    block: [],
+  });
+
+  // A local grant on the same machine follows only the machine.
+  const local = await agents.connect(
+    (await agents.account("Local agent", owner)).token
+  );
+  assert.equal(
+    (
+      await agents.api("/api/devices/grant", shared.token, {
+        code: local.code,
+      })
+    ).status,
+    201
+  );
+  const stored = (id) =>
+    db.prepare("SELECT * FROM connections WHERE id=?").get(id);
+  const localBefore = stored(local.connectionId);
+
+  // Lowering the limit narrows remote grants now and moves them to the new
+  // revision; raising it later never widens them again.
+  const sharing = async (
+    revision,
+    permissions,
+    mcpServers = [],
+    folders = null
+  ) =>
+    await api(
+      "/api/device/sharing",
+      {
+        account: owner,
+        revision,
+        permissions,
+        mcpServers,
+        folders: folders ?? { allow: [], block: [] },
+      },
+      shared.token
+    );
+  revocations.length = 0;
+  const lowered = { ...none, read: "all" };
+  assert.equal((await sharing(2, lowered)).status, 200);
+  assert.deepEqual(JSON.parse(stored(remote.id).permissions), lowered);
+  assert.deepEqual(JSON.parse(stored(remote.id).mcp_servers), []);
+  assert.equal(stored(remote.id).trust_revision, 2);
+  assert.ok(revocations.includes(remote.id), "Running sessions recheck");
+  assert.deepEqual(stored(local.connectionId), localBefore);
+  assert.equal((await sharing(2, limit)).error, "sharing_revision_stale");
+  assert.equal(
+    (
+      await api(
+        "/api/device/sharing",
+        {
+          account: stranger,
+          revision: 9,
+          permissions: limit,
+          mcpServers: [],
+          folders: { allow: [], block: [] },
+        },
+        shared.token
+      )
+    ).error,
+    "sharing_account_mismatch"
+  );
+  assert.equal((await sharing(3, limit, [notes])).status, 200);
+  assert.deepEqual(
+    JSON.parse(stored(remote.id).permissions),
+    lowered,
+    "Raising the limit never widens a remote grant"
+  );
+  await assert.rejects(
+    act("permissions", {
+      grantId: remote.id,
+      permissions: granted,
+      allow: [],
+      block: [],
+    }),
+    (error) => error.message === "local_approval_required"
+  );
+  assert.deepEqual((await invoke()).result.policy.trust, {
+    account: owner,
+    revision: 3,
+  });
+  // A grant bound to an older revision carries no authority.
+  db.prepare("UPDATE connections SET trust_revision=2 WHERE id=?").run(
+    remote.id
+  );
+  assert.equal((await invoke()).status, 403);
+  db.prepare("UPDATE connections SET trust_revision=3 WHERE id=?").run(
+    remote.id
+  );
+
+  // A block the machine shares with its limit binds remote grants by path:
+  // without it the grant stops, and the account may add it, never lift it.
+  const vault = await act("folder", {
+    deviceId: shared.id,
+    name: "Vault",
+    path: "~/vault",
+  });
+  assert.equal(
+    (await sharing(5, limit, [notes], { allow: [], block: ["~/vault"] }))
+      .status,
+    200
+  );
+  assert.equal((await invoke()).status, 403, "the shared block is missing");
+  await act("permissions", {
+    grantId: remote.id,
+    permissions: lowered,
+    allow: [],
+    block: [vault.id],
+  });
+  assert.deepEqual((await invoke()).result.policy.block, ["~/vault"]);
+  await assert.rejects(
+    act("permissions", {
+      grantId: remote.id,
+      permissions: lowered,
+      allow: [],
+      block: [],
+    }),
+    (error) => error.message === "local_approval_required"
+  );
+
+  // Stopping ends every remote grant there; local grants stay.
+  assert.equal((await sharing(6, null)).status, 200);
+  assert.equal(stored(remote.id).status, "ended");
+  assert.equal(stored(local.connectionId).status, "active");
+  assert.equal((await invoke()).status, 403);
+  assert.equal(
+    (await consoleSnapshot(env, owner)).devices.find((d) => d.id === shared.id)
+      .sharing,
+    null
   );
   db.close();
 });

@@ -54,9 +54,7 @@
       "/health",
       "/install.sh",
       "/install.ps1",
-      "/checksums.json",
-      "/downloads/mac/*",
-      "/hither-daemon.mjs",
+      "/downloads/*",
     ],
   },
   "durable_objects": {
@@ -145,7 +143,7 @@
         ],
       },
       "r2_buckets": [
-        // Enable after provisioning: { "binding": "RELEASES", "bucket_name": "hither-releases" },
+        { "binding": "RELEASES", "bucket_name": "hither-releases" },
         {
           "binding": "BULK",
           "bucket_name": "hither-bulk",

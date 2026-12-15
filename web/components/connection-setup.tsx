@@ -1,8 +1,12 @@
 import {
+  AppWindow,
+  BadgeQuestionMark,
+  Bot,
   Check,
-  ChevronDown,
-  Link as LinkIcon,
+  Clock,
   LoaderCircle,
+  ShieldCheck,
+  SquareTerminal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -17,17 +21,14 @@ import type { AutosaveStatus } from "../lib/permission-autosave";
 import { cn } from "../lib/utils";
 import { useVisitor } from "../lib/visitor";
 import { AccessLevels, levelTitles, useChosenLevel } from "./access-levels";
+import { AppLogo, appCatalog } from "./ai-picker";
 import { Dither } from "./brand";
-import { CommandBlock } from "./console-common";
-import type { CommandTone } from "./console-common";
-import { MacDownload } from "./mac-download";
+import { InstallHelper } from "./install-helper";
 import { PermissionPanel } from "./permission-panel";
-import { PlatformCommand } from "./platform-command";
 import { RequesterName } from "./requester-name";
 import {
   SiteHeader,
   SiteNavLink,
-  finePrint,
   setupCard,
   sitePage,
   stepText,
@@ -35,11 +36,6 @@ import {
 } from "./site-chrome";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "./ui/collapsible";
 
 /** One layout for every setup page: temporary, signed-in and sign-in. */
 export function ConnectionShell({
@@ -60,7 +56,7 @@ export function ConnectionShell({
       <main
         className={cn(
           "setup mx-auto px-6 pt-6 pb-16 max-md:px-4",
-          wide ? "max-w-[1080px]" : "max-w-[720px]"
+          wide ? "max-w-[1080px]" : "max-w-[920px]"
         )}
       >
         {children}
@@ -197,145 +193,9 @@ function SaveStatus({ status }: { status: AutosaveStatus }) {
   );
 }
 
-const installTones = {
-  terminal: {
-    title: stepTitle,
-    text: stepText,
-    code: "font-mono text-[1.4em] tracking-[0.06em]",
-    note: finePrint,
-    open: { size: "lg", variant: "default", className: "" },
-  },
-  console: {
-    title: "mb-1.5 font-sans text-[1rem] leading-[1.4] font-semibold",
-    text: "text-muted-foreground mb-4 max-w-[76ch]",
-    code: "text-foreground mt-1 block font-mono text-[1.4em] tracking-[0.06em]",
-    note: "text-muted-foreground mb-4 text-[0.8125rem]",
-    open: { size: "default", variant: "outline", className: "h-auto px-3.5" },
-  },
-} as const;
-
-export function InstallCommand({
-  command,
-  windowsCommand,
-  accountManagement = false,
-  existingCommand,
-  setupCode,
-  phone = false,
-  tone = "terminal",
-}: {
-  command: string;
-  windowsCommand: string;
-  accountManagement?: boolean;
-  existingCommand?: string;
-  setupCode?: string;
-  /** Adds a note that setup has to run on the computer, not this phone. */
-  phone?: boolean;
-  /** The dashboard's enroll dialog shows the light console style. */
-  tone?: CommandTone;
-}) {
-  const style = installTones[tone];
-  return (
-    <section className="mb-7">
-      <h2 className={style.title}>
-        {accountManagement
-          ? "Run this on the computer"
-          : "Then run this on the computer"}
-      </h2>
-      <p className={style.text}>
-        It installs a small helper (no admin rights needed), then asks you to
-        approve right there.{" "}
-        {accountManagement &&
-          "This adds the computer to your account. Agents already connected keep their access; new ones still need your approval."}
-      </p>
-      {setupCode && (
-        <p className={style.text}>
-          Setup code: <strong className={style.code}>{setupCode}</strong>
-        </p>
-      )}
-      <MacDownload />
-      {setupCode && (
-        <Button asChild {...style.open}>
-          <a href={`hither://connect?code=${setupCode}`}>Open in Hither</a>
-        </Button>
-      )}
-      <PlatformCommand
-        command={command}
-        windowsCommand={windowsCommand}
-        tone={tone}
-      >
-        {(platform) => (
-          <>
-            <Collapsible>
-              <CollapsibleTrigger className="group text-muted-foreground inline-flex items-center gap-2 py-1 text-sm">
-                <ChevronDown className="size-4 group-data-[state=open]:rotate-180" />
-                Where do I paste it?
-              </CollapsibleTrigger>
-              <CollapsibleContent
-                forceMount
-                className="data-[state=closed]:hidden"
-              >
-                <p className={style.note}>
-                  {platform === "windows"
-                    ? "Press the Windows key, type PowerShell, press Enter, then paste."
-                    : "On a Mac, press Command + Space, type Terminal, press Return, then paste. On Linux, open your terminal app."}
-                </p>
-              </CollapsibleContent>
-            </Collapsible>
-            {existingCommand && platform === "unix" && (
-              <Collapsible>
-                <CollapsibleTrigger className="group text-muted-foreground inline-flex items-center gap-2 py-1 text-sm">
-                  <ChevronDown className="size-4 group-data-[state=open]:rotate-180" />
-                  The helper is already installed
-                </CollapsibleTrigger>
-                <CollapsibleContent
-                  forceMount
-                  className="data-[state=closed]:hidden"
-                >
-                  <p className={style.note}>
-                    Run this instead, as the same computer user.
-                  </p>
-                  <CommandBlock
-                    command={existingCommand}
-                    label="Existing helper"
-                    tone={tone}
-                  />
-                </CollapsibleContent>
-              </Collapsible>
-            )}
-          </>
-        )}
-      </PlatformCommand>
-      {phone && <PhoneHint />}
-    </section>
-  );
-}
-
-function PhoneHint() {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="mt-4 rounded-[12px] bg-[var(--accent-soft)] px-4 py-3.5 text-[0.875rem]">
-      You’re on a phone. Open this page on the computer you want to connect.{" "}
-      <Button
-        type="button"
-        size="lg"
-        variant="outline"
-        onClick={async () => {
-          await navigator.clipboard.writeText(window.location.href);
-          setCopied(true);
-        }}
-      >
-        <LinkIcon size={14} /> {copied ? "Link copied" : "Copy this link"}
-      </Button>
-    </div>
-  );
-}
-
 const waitingCopy: Partial<Record<ConnectionView["state"], string>> = {
-  waiting_for_approval:
-    "Waiting for your computer. The helper will show this agent’s name and ask you to confirm.",
-  waiting_for_helper: "Approved. Starting the helper…",
-  waiting_for_agent:
-    "Approved. Waiting for the agent to pick up the connection…",
+  waiting_for_helper: "Approved. Starting Hither…",
+  waiting_for_agent: "Approved. Waiting for the agent…",
 };
 
 function stepFor(state: ConnectionView["state"]): Step {
@@ -386,42 +246,72 @@ export function ConnectionPanel({
       </>
     );
   }
+  return (
+    <PendingSetup
+      data={data}
+      level={level}
+      chooseLevel={chooseLevel}
+      savePermissions={savePermissions}
+      stop={stop}
+      stopping={stopping}
+      error={error}
+      controls={controls}
+    />
+  );
+}
+
+/** Who is asking on one side, the current step on the other. */
+function PendingSetup({
+  data,
+  level,
+  chooseLevel,
+  savePermissions,
+  stop,
+  stopping,
+  error,
+  controls,
+}: Omit<Parameters<typeof ConnectionPanel>[0], "after"> & {
+  level: ReturnType<typeof useChosenLevel>[0];
+  chooseLevel: ReturnType<typeof useChosenLevel>[1];
+  controls: ReactNode;
+}) {
   // The level can change until the person runs setup on the computer.
   const choosable =
     data.state === "waiting_for_approval" && data.setupStep === "run_setup";
   return (
-    <>
-      <SetupHeader
+    <div className="bg-card mt-6 mb-7 grid overflow-hidden rounded-[16px] border md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <SetupSummary
         data={data}
         level={level ? levelTitles[level] : null}
         change={choosable && level ? () => chooseLevel(null) : undefined}
-      />
-      {choosable && !level ? (
-        <AccessLevels
-          requested={data.requestedPermissions}
-          current={data.permissions}
-          temporary={Boolean(data.temporary)}
-          accessEnds={<AccessEnds data={data} />}
-          save={async (chosen, value) => {
-            let saved: Permissions | undefined;
-            try {
-              saved = await savePermissions?.(value);
-            } catch (error_) {
-              throw new Error(saveFailure(error_), { cause: error_ });
-            }
-            chooseLevel(saved ? { level: chosen, permissions: saved } : null);
-          }}
-          cancel={stop}
-          cancelling={stopping}
-          cancelError={error}
-        />
-      ) : (
-        <>
+      >
+        {!(choosable && !level) && controls}
+      </SetupSummary>
+      <div className="min-w-0 border-t p-7 max-sm:p-5 md:border-t-0 md:border-l">
+        {choosable && !level ? (
+          <AccessLevels
+            requested={data.requestedPermissions}
+            current={data.permissions}
+            temporary={Boolean(data.temporary)}
+            accessEnds={<AccessEnds data={data} />}
+            save={async (chosen, value) => {
+              let saved: Permissions | undefined;
+              try {
+                saved = await savePermissions?.(value);
+              } catch (error_) {
+                throw new Error(saveFailure(error_), { cause: error_ });
+              }
+              chooseLevel(saved ? { level: chosen, permissions: saved } : null);
+            }}
+            cancel={stop}
+            cancelling={stopping}
+            cancelError={error}
+          />
+        ) : (
           <SetupProgress data={data} />
-          {controls}
-        </>
-      )}
-    </>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -436,62 +326,87 @@ function AccessEnds({ data }: { data: ConnectionView }) {
   );
 }
 
-function SetupHeader({
+/** Only a likeness: the agent chose its own name, which the page says. */
+function AgentLogo({ name }: { name: string }) {
+  const known = appCatalog.find(
+    ({ app }) => app.toLowerCase() === name.trim().toLowerCase()
+  );
+  return known ? (
+    <AppLogo icon={known.icon} className="size-11" />
+  ) : (
+    <Bot className="text-primary size-11" aria-hidden="true" />
+  );
+}
+
+/** Who is asking and what they get, beside the step being taken. */
+function SetupSummary({
   data,
   level,
   change,
+  children,
 }: {
   data: ConnectionView;
   level: string | null;
   change?: () => void;
+  children: ReactNode;
 }) {
   return (
-    <header className="bg-card mt-6 mb-6 rounded-[16px] border p-6 max-sm:p-5">
-      <p className="text-muted-foreground text-[0.8125rem]">Computer setup</p>
-      <h1 className="font-heading mt-1 font-serif text-[1.875rem] leading-[1.2]">
-        Connect <RequesterName name={data.agentName} /> to a computer
+    <header className="flex min-w-0 flex-col p-7 max-sm:p-5">
+      <AgentLogo name={data.agentName} />
+      <h1 className="font-heading mt-4 font-serif text-[1.75rem] leading-[1.2] wrap-anywhere">
+        Connect <RequesterName name={data.agentName} />
       </h1>
-      <dl className="border-border mt-4 grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 border-t pt-3.5 text-[0.875rem]">
-        <dt className="text-muted-foreground">Agent</dt>
-        <dd>
-          <strong className="font-semibold">
-            <RequesterName name={data.agentName} />
-          </strong>
-          <span className="text-muted-foreground">
-            {" "}
-            · name set by the agent
-          </span>
-        </dd>
-        <dt className="text-muted-foreground">Access ends</dt>
-        <dd className="font-semibold">
-          {data.accessExpiresAt
-            ? formatTime(data.accessExpiresAt)
-            : "When you disconnect it"}
-        </dd>
+      <ul className="mt-5 mb-6 grid gap-3.5 text-[0.9375rem]">
         {level && (
-          <>
-            <dt className="text-muted-foreground">Access</dt>
-            <dd>
-              <strong className="font-semibold">{level}</strong>
-              {change && (
-                <Button
-                  type="button"
-                  variant="link"
-                  size="xs"
-                  className="ml-1.5 text-[0.875rem]"
-                  onClick={change}
-                >
-                  Change
-                </Button>
-              )}
-            </dd>
-          </>
+          <SummaryRow icon={<ShieldCheck />}>
+            {level}
+            {change && (
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                className="ml-2 text-[0.875rem]"
+                onClick={change}
+              >
+                Change
+              </Button>
+            )}
+          </SummaryRow>
         )}
-      </dl>
-      <p className="text-muted-foreground mt-3.5 text-[0.84375rem]">
-        Only approve a connection you just asked for.
-      </p>
+        {level && data.permissions.terminal !== "off" && (
+          <SummaryRow icon={<SquareTerminal />}>
+            Commands run as your user
+          </SummaryRow>
+        )}
+        <SummaryRow icon={<Clock />}>
+          Until <AccessEnds data={data} />
+        </SummaryRow>
+        <SummaryRow icon={<BadgeQuestionMark />}>
+          Name unverified. Continue only if you asked for this
+        </SummaryRow>
+      </ul>
+      {children}
     </header>
+  );
+}
+
+function SummaryRow({
+  icon,
+  children,
+}: {
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex gap-3 leading-snug">
+      <span
+        className="text-muted-foreground flex-none [&>svg]:size-5"
+        aria-hidden="true"
+      >
+        {icon}
+      </span>
+      <span className="min-w-0">{children}</span>
+    </li>
   );
 }
 
@@ -514,31 +429,74 @@ function Ended({ data }: { data: ConnectionView }) {
 }
 
 function SetupProgress({ data }: { data: ConnectionView }) {
+  // A closed approval window leaves the request waiting, so setup can reopen.
+  const [again, setAgain] = useState(false);
+  const opened = data.setupStep === "awaiting_local_approval";
+  if (data.state !== "waiting_for_approval") {
+    return (
+      <Waiting
+        icon={<LoaderCircle className="animate-spin" />}
+        title={waitingCopy[data.state]}
+      />
+    );
+  }
+  if (opened && !again) {
+    return (
+      <Waiting icon={<AppWindow />} title="Approve in the Hither window">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            setAgain(true);
+          }}
+        >
+          I don’t see it
+        </Button>
+      </Waiting>
+    );
+  }
+  return <FinishSetup data={data} />;
+}
+
+function Waiting({
+  icon,
+  title,
+  children,
+}: {
+  icon: ReactNode;
+  title: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="grid h-full content-center justify-items-center gap-4 py-8 text-center">
+      <span className="text-primary [&>svg]:size-11" aria-hidden="true">
+        {icon}
+      </span>
+      <p className="font-heading font-serif text-[1.5rem]" role="status">
+        {title}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+function FinishSetup({ data }: { data: ConnectionView }) {
   const { phone } = useVisitor();
   return (
-    <>
-      <p className="mb-5 text-[0.875rem]">
-        Commands run as your computer user until <AccessEnds data={data} />.
-      </p>
-      {data.installCommand && data.windowsInstallCommand && (
-        <InstallCommand
-          setupCode={data.setupCode}
-          command={data.installCommand}
-          windowsCommand={data.windowsInstallCommand}
-          phone={phone}
-        />
+    <section>
+      <h2 className={stepTitle}>Finish on your computer</h2>
+      {data.installCommand && data.windowsInstallCommand && data.setupCode && (
+        <div className="mt-4">
+          <InstallHelper
+            tone="terminal"
+            setupCode={data.setupCode}
+            command={data.installCommand}
+            windowsCommand={data.windowsInstallCommand}
+            phone={phone}
+          />
+        </div>
       )}
-      {waitingCopy[data.state] && (
-        <Alert className="mt-1 mb-7" role="status">
-          <LoaderCircle className="animate-spin" aria-hidden="true" />
-          <AlertDescription>
-            {data.setupStep === "awaiting_local_approval"
-              ? "Setup is running. Confirm on your computer."
-              : waitingCopy[data.state]}
-          </AlertDescription>
-        </Alert>
-      )}
-    </>
+    </section>
   );
 }
 
@@ -555,7 +513,7 @@ function ConnectionControls({
 }) {
   const connected = stepFor(data.state) === "connected";
   return (
-    <section className={setupCard}>
+    <section className={connected ? setupCard : "mt-auto"}>
       {connected && (
         <dl className="mb-[18px] grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-[0.875rem]">
           {data.deviceName && (
@@ -574,7 +532,7 @@ function ConnectionControls({
       )}
       <Button
         type="button"
-        size="lg"
+        size={connected ? "lg" : "default"}
         variant={connected ? "destructive-outline" : "outline"}
         disabled={stopping}
         onClick={stop}

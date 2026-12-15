@@ -3,7 +3,10 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { z } from "zod";
 
 import { ApiError } from "../../shared/api-error";
+import { sharingSchema } from "../../shared/sharing";
+import type { Sharing } from "../../shared/sharing";
 import { liveDeviceToken } from "../auth";
+import { applySharing } from "../connections/sharing";
 import { database } from "../db/client";
 import { toCredentialWire } from "../db/contracts";
 import {
@@ -97,7 +100,6 @@ export async function startEnrollment(
     id,
     code,
     expiresAt,
-    existingCommand: `hither enroll ${code}`,
     ...setupCommands(origin, code, true),
   });
 }
@@ -134,9 +136,10 @@ export async function inspectEnrollment(request: Request, env: Env) {
   const query = enrollmentQuery(database(env), await hash(code.toUpperCase()));
   const row = validEnrollment(await query.get());
   return json({
+    accountId: row.account_id,
     accountEmail: row.email,
     requestedAccess:
-      "Add this computer to this account. Existing agent connections keep their permissions and expiry. Browser approval remains separate.",
+      "Add this machine to this account. Existing agent connections keep their permissions and expiry. Browser approval remains separate.",
   });
 }
 export async function confirmEnrollment(request: Request, env: Env) {
@@ -145,6 +148,8 @@ export async function confirmEnrollment(request: Request, env: Env) {
       code: z.string().regex(/^[a-fA-F0-9]{12}$/),
       name: z.string().min(1).max(100),
       deviceToken: z.string().min(40).max(200).optional(),
+      // What the person at the machine let this account give other agents.
+      sharing: sharingSchema.optional(),
     })
     .strict()
     .parse(await body(request));
@@ -155,9 +160,7 @@ export async function confirmEnrollment(request: Request, env: Env) {
   if (!existing && !input.deviceToken) {
     throw new ApiError("device_token_required", 400);
   }
-  if (existing?.account_id && existing.account_id !== row.account_id) {
-    throw new ApiError("device_belongs_to_another_account", 403);
-  }
+  checkOwner(row.account_id, existing?.account_id, input.sharing);
   const deviceId = existing?.id ?? crypto.randomUUID();
   const result = await db
     .update(deviceEnrollments)
@@ -174,6 +177,19 @@ export async function confirmEnrollment(request: Request, env: Env) {
     throw new ApiError("code_already_used", 409);
   }
   return await finishEnrollment(env, row, deviceId, input, existing);
+}
+/** A machine joins one account, and its sharing limit names that account. */
+function checkOwner(
+  account: string,
+  current: string | null | undefined,
+  sharing: Sharing | undefined
+) {
+  if (current && current !== account) {
+    throw new ApiError("device_belongs_to_another_account", 403);
+  }
+  if (sharing && sharing.account !== account) {
+    throw new ApiError("sharing_account_mismatch", 409);
+  }
 }
 async function enrollmentAndComputer(
   db: ReturnType<typeof database>,
@@ -205,7 +221,7 @@ async function finishEnrollment(
     account_id: string;
   },
   deviceId: string,
-  input: { name: string; deviceToken?: string },
+  input: { name: string; deviceToken?: string; sharing?: Sharing },
   existing: { name: string } | null
 ) {
   const db = database(env);
@@ -243,6 +259,9 @@ async function finishEnrollment(
       )[2];
   if (!attached[0]?.device_id) {
     throw new ApiError("device_belongs_to_another_account", 403);
+  }
+  if (input.sharing) {
+    await applySharing(env, deviceId, input.sharing);
   }
   return json({ deviceId, name: existing?.name ?? input.name }, 201);
 }

@@ -129,17 +129,19 @@ test("local control authenticates and validates requests before dispatch", async
         process,
         "platform"
       );
-      const cache = join(state, "tools", "agent-desktop@1.2.0");
-      const binaries = join(cache, "node_modules", "agent-desktop", "bin");
+      // A release ships its tools; a missing one reads as unknown, never installs.
+      const tools = join(state, "tools");
+      const binaries = join(tools, "agent-desktop", "bin");
       const log = join(state, "privacy-commands.jsonl");
+      const previousTools = process.env.HITHER_TOOLS_DIR;
+      process.env.HITHER_TOOLS_DIR = tools;
       try {
         Object.defineProperty(process, "platform", { value: "darwin" });
         const unavailable = await contactHelper("privacy.status", {});
         assert.equal(unavailable.length, 2);
         assert.ok(unavailable.every((row) => row.state === "unknown"));
-        await assert.rejects(stat(cache), { code: "ENOENT" });
+        await assert.rejects(stat(tools), { code: "ENOENT" });
         await mkdir(binaries, { recursive: true });
-        await writeFile(join(cache, ".ready"), "");
         // The native adapter substitute records the actual command at the OS boundary.
         const native = `#!${process.execPath}
 const fs = require("node:fs");
@@ -172,6 +174,11 @@ console.log(JSON.stringify({data:{accessibility:{state:"granted"},screen_recordi
         );
       } finally {
         Object.defineProperty(process, "platform", originalPlatform);
+        if (previousTools === undefined) {
+          delete process.env.HITHER_TOOLS_DIR;
+        } else {
+          process.env.HITHER_TOOLS_DIR = previousTools;
+        }
       }
     }
     if (process.platform !== "win32") {
@@ -203,7 +210,7 @@ test("one helper owns a state directory through concurrent starts and crash reco
       import { localCommand } from "./src/helper/local-cli.ts";
       import { openDeepLink } from "./src/helper/deep-link.ts";
       if (process.argv[2]) {
-        if (process.argv[2] === "deep-link") await openDeepLink(process.argv[3]);
+        if (process.argv[2] === "open") await openDeepLink(process.argv[3]);
         else await localCommand(process.argv.slice(2));
       } else {
       let close;
@@ -387,26 +394,29 @@ test("one helper owns a state directory through concurrent starts and crash reco
       await execute(process.execPath, [file, "revoke"], { env: cliEnv });
       assert.deepEqual(calls, ["/api/device/revoke"]);
       if (process.platform === "linux") {
-        await assert.rejects(
-          execute(
-            process.execPath,
-            [file, "deep-link", "hither://connect?code=C-123456789ABC"],
-            {
+        // Windows passes a clicked link on with a slash after the host.
+        for (const link of [
+          "hither://connect?code=C-123456789ABC",
+          "hither://connect/?code=C-123456789ABC",
+        ]) {
+          calls.length = 1;
+          await assert.rejects(
+            execute(process.execPath, [file, "open", link], {
               env: {
                 ...cliEnv,
                 HITHER_URL: `http://127.0.0.1:${api.address().port}`,
                 DISPLAY: "",
                 WAYLAND_DISPLAY: "",
               },
-            }
-          ),
-          (error) => error.code === 1
-        );
-        assert.deepEqual(
-          calls.slice(1),
-          ["/api/pairings/inspect", "/api/pairings/deny"],
-          "a stopped helper reaches local setup and preserves refusal"
-        );
+            }),
+            (error) => error.code === 1
+          );
+          assert.deepEqual(
+            calls.slice(1),
+            ["/api/pairings/inspect", "/api/pairings/deny"],
+            `a stopped helper reaches local setup and preserves refusal: ${link}`
+          );
+        }
       }
       await assert.rejects(readFile(join(directory, "device.json")), {
         code: "ENOENT",
@@ -469,57 +479,52 @@ test("one helper owns a state directory through concurrent starts and crash reco
 });
 
 test.skipIf(process.platform !== "linux")(
-  "a stale tray turn-off click cannot turn access back on",
+  "a window click sends only the row, and the window hears how it went",
   async () => {
-    const scratch = await mkdtemp(join(tmpdir(), "hither-tray-stale-"));
+    const scratch = await mkdtemp(join(tmpdir(), "hither-ui-stale-"));
     const file = join(scratch, "helper.mjs");
-    const binary = join(scratch, "tray", "hither-tray");
-    await mkdir(join(scratch, "tray"));
-    // The native tray substitute clicks the checked Browser row after the
-    // dashboard has already turned that permission off.
+    const binary = join(scratch, "hither-ui");
+    // The native UI substitute presses the Browser turn-off action it was
+    // shown, after the dashboard already turned Browser off.
     await writeFile(
       binary,
       `#!${process.execPath}
 const { createInterface } = require("node:readline");
-const lines = createInterface({input:process.stdin});
 let clicked = false;
-function find(items) {
-  for (const row of items ?? []) {
-    if (row.checked && row.id?.startsWith("permission:browser:")) return row.id;
-    const child = find(row.items);
-    if (child) return child;
-  }
-}
-lines.on("line", line => {
+createInterface({input:process.stdin}).on("line", line => {
   const message = JSON.parse(line);
-  if (message.method !== "setMenu" || clicked) return;
-  const id = find(message.params.items);
-  if (id) {
-    clicked = true;
-    console.log(JSON.stringify({method:"clicked",params:{id}}));
+  const press = target => console.log(JSON.stringify({type:"intent",intent:"action",target}));
+  if (message.type === "done" && message.target === "update-check" && message.notice === "Hither is up to date.") press(clicked);
+  if (message.type !== "view" || clicked) return;
+  for (const agent of message.view.agents) {
+    const action = agent.actions.find(a => a.id.startsWith("permission:browser:"));
+    if (action) {
+      clicked = action.id;
+      press("update-check");
+    }
   }
 });
-console.log(JSON.stringify({method:"ready"}));
+console.log(JSON.stringify({type:"ready",protocol:1}));
 `
     );
     await chmod(binary, 0o755);
     await bundleTest(
       virtualEntry(`
-    import { startTray } from "./src/helper/tray.ts";
-    const permissions = {read:false,write:false,terminal:"off",browser:false,mcp:false,desktop:false};
+    import { startUi } from "./src/helper/ui.ts";
+    const permissions = {read:"off",write:"off",terminal:"off",browser:false,mcp:false,desktop:false};
     let lists = 0;
-    startTray({name:"Fixture",url:"https://example.invalid"}, {state:"connected"}, async (operation, input) => {
-      if (operation === "connections.list") return {notifyAgents:true,connections:[{grantId:"11111111-1111-4111-8111-111111111111",agentName:"Agent",expiresAt:null,permissions:{...permissions,browser:lists++ === 0}}]};
+    startUi({name:"Fixture",url:"https://example.invalid"}, {state:"connected"}, async (operation, input) => {
+      if (operation === "connections.list") return {notifyAgents:true,account:null,connections:[{grantId:"11111111-1111-4111-8111-111111111111",agentName:"Agent",expiresAt:null,mcpServers:null,folders:{allow:[],block:[]},grantedBy:null,permissions:{...permissions,browser:lists++ === 0}}]};
       if (operation === "connections.permissions") {
-        process.send(input.permissions);
+        process.send(input);
         setImmediate(() => process.exit(0));
-        return input.permissions;
+        return {permissions};
       }
-      if (operation === "browser.menu") return {title:"Browser sign-ins"};
+      if (operation === "update.check") return "current";
+      if (operation === "browser.menu") return {title:"Browser"};
       if (operation === "extensions.list") return {connections:[]};
-      if (operation === "sessions.list") return {sessions:[]};
       if (operation === "privacy.status") return [];
-      return {appVersion:null,state:"connected",name:"Fixture"};
+      return {appVersion:null,state:"connected",name:"Fixture",updateStaged:false};
     });
   `),
       {
@@ -535,6 +540,7 @@ console.log(JSON.stringify({method:"ready"}));
         ...process.env,
         DISPLAY: ":fixture",
         HITHER_NO_TRAY: "",
+        HITHER_UI_EXECUTABLE: binary,
         HITHER_STATE_DIR: join(scratch, "state"),
       },
     });
@@ -543,10 +549,15 @@ console.log(JSON.stringify({method:"ready"}));
       const [chosen] = await Promise.race([
         once(child, "message"),
         exited.then(([code]) => {
-          throw new Error(`tray_fixture_exited: ${code}`);
+          throw new Error(`ui_fixture_exited: ${code}`);
         }),
       ]);
-      assert.equal(chosen.browser, false);
+      // The helper applies the row to the grant it reads in the same request.
+      assert.deepEqual(chosen, {
+        grantId: "11111111-1111-4111-8111-111111111111",
+        row: "browser",
+        enabled: false,
+      });
     } finally {
       child.kill();
       await exited;

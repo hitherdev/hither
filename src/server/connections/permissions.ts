@@ -1,5 +1,7 @@
 import type { SQL } from "drizzle-orm";
 import { and, eq, exists, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 
 import { ApiError } from "../../shared/api-error";
 import {
@@ -7,10 +9,12 @@ import {
   defaultPermissions,
   narrowPermissions,
   permissionsSchema,
+  withinFolders,
+  withinPermissions,
 } from "../../shared/permissions";
-import type { Permissions } from "../../shared/permissions";
+import type { FolderRules, Permissions } from "../../shared/permissions";
 import { database } from "../db/client";
-import { connections, connectionFolders } from "../db/schema";
+import { connections, connectionFolders, deviceFolders } from "../db/schema";
 
 export async function savePermissions(
   env: Env,
@@ -105,17 +109,88 @@ function checkLocalOnlySelection(
   }
 }
 
+/** Compares stored JSON field by field, so key order never matters. */
+function samePermissions(column: SQLiteColumn, value: Permissions): SQL {
+  return and(
+    ...(Object.keys(permissionsSchema.shape) as (keyof Permissions)[]).map(
+      (key) => {
+        const expected = value[key];
+        return sql`json_extract(${column}, ${`$.${key}`}) = ${
+          typeof expected === "boolean" ? Number(expected) : expected
+        }`;
+      }
+    )
+  )!;
+}
+
+/**
+ * Who decided a change. The machine sends one only after the person approved
+ * any widening there, so it also resets the approved maximum and folder rules.
+ * An account can narrow, or restore up to that maximum, never widen past it.
+ */
+export type DecidedBy =
+  | { by: "machine" }
+  | {
+      by: "account";
+      approved: Permissions | null;
+      /** The folder rules the machine approved, and the access they bound. */
+      bound: { permissions: Permissions; folders: FolderRules };
+      /** The chosen folder IDs, resolved to the paths the helper will get. */
+      paths: FolderRules;
+      /** Guards: the grant's approval and sharing revision as they were read. */
+      approvedFolders: FolderRules;
+      trustRevision: number | null;
+    };
+
+/** Temporary access stays within the defaults; an account stays within approval. */
+function allowedPermissions(
+  connection: { access_expires_at: Date | null },
+  chosen: Permissions,
+  decided: DecidedBy
+): Permissions {
+  if (decided.by === "account") {
+    if (!decided.approved) {
+      throw new ApiError("connection_inactive", 409);
+    }
+    if (
+      !withinPermissions(decided.approved, chosen) ||
+      !withinFolders(
+        { permissions: decided.bound.permissions, ...decided.bound.folders },
+        { permissions: chosen, ...decided.paths }
+      )
+    ) {
+      throw new ApiError("local_approval_required", 403);
+    }
+  }
+  return connection.access_expires_at === null
+    ? chosen
+    : narrowPermissions(defaultPermissions, chosen);
+}
+
+/** A grant's folder rules as paths, the shape kept beside an approval. */
+export function currentFolders(connectionId: SQLiteColumn | string): SQL {
+  const paths = (mode: "allow" | "block") => sql`(
+    SELECT json_group_array(${deviceFolders.path}) FROM ${connectionFolders}
+    JOIN ${deviceFolders} ON ${deviceFolders.id} = ${connectionFolders.folder_id}
+    WHERE ${connectionFolders.connection_id} = ${connectionId}
+      AND ${connectionFolders.mode} = ${mode})`;
+  return sql`json_object('allow', json(${paths("allow")}), 'block', json(${paths("block")}))`;
+}
+
+/**
+ * Changes a live grant's permissions and, for the account, its folders. The
+ * folder writes run first in the same transaction under the update's guard,
+ * so a stale or refused change writes nothing.
+ */
 export async function changeActivePermissions(
   env: Env,
   connection: { id: string; device_id: string; access_expires_at: Date | null },
   chosen: Permissions,
+  decided: DecidedBy,
   folders?: FolderChoices,
   expectedPermissions?: Permissions
 ): Promise<Permissions> {
-  const permissions =
-    connection.access_expires_at === null
-      ? chosen
-      : narrowPermissions(defaultPermissions, chosen);
+  const permissions = allowedPermissions(connection, chosen, decided);
   const db = database(env);
   const live = and(
     eq(connections.id, connection.id),
@@ -124,24 +199,45 @@ export async function changeActivePermissions(
     or(
       isNull(connections.access_expires_at),
       gt(connections.access_expires_at, new Date())
-    )
+    ),
+    // A concurrent change at the machine wins over a stale account edit.
+    decided.by === "account"
+      ? and(
+          samePermissions(connections.approved_permissions, decided.approved!),
+          sql`json(${connections.approved_folders}) = json(${JSON.stringify(decided.approvedFolders)})`,
+          sql`${connections.trust_revision} IS ${decided.trustRevision}`
+        )
+      : undefined
+  );
+  const guard = and(
+    live,
+    expectedPermissions
+      ? samePermissions(connections.permissions, expectedPermissions)
+      : undefined
   );
   const update = db
     .update(connections)
-    .set({ permissions })
-    .where(
-      and(
-        live,
-        expectedPermissions
-          ? eq(connections.permissions, expectedPermissions)
-          : undefined
-      )
-    );
-  const [updated] = await db.batch([
-    update,
-    ...(folders ? replaceFolders(db, connection.id, live, folders) : []),
-  ]);
-  if (updated.meta.changes !== 1) {
+    .set(
+      decided.by === "machine"
+        ? {
+            permissions,
+            approved_permissions: permissions,
+            // The rules in force as the person approved; see deviceConnections.
+            approved_folders: sql`${currentFolders(connections.id)}`,
+            trust_revision: null,
+          }
+        : { permissions }
+    )
+    .where(guard);
+  const writes: BatchItem<"sqlite">[] = folders
+    ? replaceFolders(db, connection.id, guard, folders)
+    : [];
+  const [first, ...rest] = writes;
+  const results = first
+    ? await db.batch([first, ...rest, update])
+    : await db.batch([update]);
+  const updated = results.at(-1) as D1Result | undefined;
+  if (updated?.meta.changes !== 1) {
     throw new ApiError(
       expectedPermissions
         ? "connection_permissions_changed"
@@ -162,18 +258,15 @@ interface FolderChoices {
 function replaceFolders(
   db: ReturnType<typeof database>,
   connectionId: string,
-  live: SQL | undefined,
+  guard: SQL | undefined,
   folders: FolderChoices
 ) {
-  const liveGrant = db
-    .select({ id: connections.id })
-    .from(connections)
-    .where(live);
+  const guarded = exists(
+    db.select({ id: connections.id }).from(connections).where(guard)
+  );
   const remove = db
     .delete(connectionFolders)
-    .where(
-      and(eq(connectionFolders.connection_id, connectionId), exists(liveGrant))
-    );
+    .where(and(eq(connectionFolders.connection_id, connectionId), guarded));
   const blocked = new Set(folders.block);
   const inserts = [...new Set([...folders.allow, ...folders.block])].map((id) =>
     db.insert(connectionFolders).select(
@@ -184,7 +277,7 @@ function replaceFolders(
           mode: sql`${blocked.has(id) ? "block" : "allow"}`.as("mode"),
         })
         .from(connections)
-        .where(live)
+        .where(guard)
     )
   );
   return [remove, ...inserts];

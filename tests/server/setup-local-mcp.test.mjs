@@ -268,7 +268,7 @@ test("session refresh reads all live permissions in one query after authenticati
       "INSERT INTO device_accounts(device_id,account_id,permissions) VALUES(?,?,?)"
     ).run(machine.deviceId, account.accountId, JSON.stringify(restricted));
     const insert = db.prepare(
-      "INSERT INTO connections(id,agent_id,device_id,status,approved_at,access_expires_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,?,?,?)"
+      "INSERT INTO connections(id,agent_id,device_id,status,approved_at,access_expires_at,requested_permissions,permissions,approved_permissions) VALUES(?,?,?,'active',0,?,?,?,?)"
     );
     const expires = Date.now() + 60_000;
     const authorities = Array.from({ length: 64 }, (_, index) => {
@@ -282,6 +282,7 @@ test("session refresh reads all live permissions in one query after authenticati
         agent,
         machine.deviceId,
         index === 0 ? expires : null,
+        JSON.stringify(permissions),
         JSON.stringify(permissions),
         JSON.stringify(permissions)
       );
@@ -313,6 +314,45 @@ test("session refresh reads all live permissions in one query after authenticati
       },
     });
     assert.equal(queries, 2);
+
+    // A grant past what the machine approved is left out without costing the
+    // others their access: no approval, a lifted block, or an old sharing
+    // revision. A narrower approval narrows the answer.
+    const [, unapproved, unblocked, stale, narrowed, shared] = authorities;
+    const set = (column, value, id) =>
+      db
+        .prepare(`UPDATE connections SET ${column}=? WHERE id=?`)
+        .run(value, id);
+    set("approved_permissions", null, unapproved);
+    set(
+      "approved_folders",
+      JSON.stringify({ allow: [], block: ["/private"] }),
+      unblocked
+    );
+    set(
+      "approved_permissions",
+      JSON.stringify({ ...permissions, terminal: "off" }),
+      narrowed
+    );
+    db.prepare(
+      "UPDATE device_accounts SET trust_revision=2, shareable_permissions=? WHERE device_id=?"
+    ).run(JSON.stringify({ ...permissions, desktop: false }), machine.deviceId);
+    set("trust_revision", 1, stale);
+    set("trust_revision", 2, shared);
+    queries = 0;
+    const bounded = new Map(
+      (await refresh(authorities)).body.policies.map((p) => [p.authority, p])
+    );
+    assert.equal(queries, 2);
+    assert.equal(bounded.size, 61);
+    for (const id of [unapproved, unblocked, stale]) {
+      assert.equal(bounded.has(id), false);
+    }
+    assert.equal(bounded.get(narrowed).permissions.terminal, "off");
+    assert.deepEqual(bounded.get(shared).permissions, {
+      ...restricted,
+      desktop: false,
+    });
     db.prepare("UPDATE connections SET access_expires_at=1 WHERE id=?").run(
       authorities[0]
     );

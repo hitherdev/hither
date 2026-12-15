@@ -32,27 +32,32 @@ const home = homedir();
 const inHome = (...paths: string[]) => paths.map((path) => join(home, path));
 
 /** Startup files and the helper itself cannot be changed from Terminal. */
-export const protectedPaths = inHome(
-  ".zlogin",
-  ".zlogout",
-  ".bash_login",
-  ".bash_logout",
-  ".config/git",
-  ".local/bin",
-  "bin",
-  ".config/environment.d",
-  ".zshrc",
-  ".zprofile",
-  ".zshenv",
-  ".bashrc",
-  ".bash_profile",
-  ".profile",
-  ".config/fish",
-  ".config/autostart",
-  ".config/systemd",
-  ".local/share/hither",
-  "Library/LaunchAgents"
-);
+export const protectedPaths = [
+  ...inHome(
+    ".zlogin",
+    ".zlogout",
+    ".bash_login",
+    ".bash_logout",
+    ".config/git",
+    ".local/bin",
+    "bin",
+    ".config/environment.d",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".bashrc",
+    ".bash_profile",
+    ".profile",
+    ".config/fish",
+    ".config/autostart",
+    ".config/systemd",
+    ".local/share/hither",
+    "Library/LaunchAgents"
+  ),
+  ...(platform() === "darwin"
+    ? ["/Applications/Hither.app", ...inHome("Applications/Hither.app")]
+    : inHome(".local/share/applications/hither.desktop")),
+];
 
 const explanation =
   "Terminal runs in a sandbox: it reads where file tools can read, writes only where file tools can write plus the temp folder, reaches public internet hostnames, and blocks .env files, known credential and browser folders, and local and private network addresses. Secrets stored elsewhere may still be readable.";

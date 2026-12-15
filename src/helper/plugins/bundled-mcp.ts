@@ -1,10 +1,7 @@
 import { spawn } from "node:child_process";
-import { delimiter } from "node:path";
 import { createInterface } from "node:readline";
 
 import { z } from "zod";
-
-import { runtimeDirectory } from "./command";
 
 const STDERR_BUFFER_BYTES = 4096;
 const STDERR_LOG_BYTES = 1024;
@@ -64,6 +61,8 @@ export class StderrRing {
 export interface BundledCommand {
   executable: string;
   args: string[];
+  /** Variables added for this child only. */
+  env?: Record<string, string>;
   /** Runs once after this server process exits, however it stopped. */
   stopped?: () => Promise<void>;
 }
@@ -94,6 +93,9 @@ export class BundledMcp {
   }
   private process: ReturnType<typeof spawn> | null = null;
   private starting: Promise<void> | null = null;
+  /** Counts stops, so a request waiting on startup can tell one happened. */
+  private stops = 0;
+  private halting: Promise<void> | undefined;
   private sequence = 0;
   private stderr = new StderrRing();
   private stderrReported = false;
@@ -121,7 +123,18 @@ export class BundledMcp {
     this.onStderr(tail);
   }
 
-  private async request(method: string, params: unknown): Promise<unknown> {
+  /**
+   * Starts the server if needed, then sends. A stop that begins while this
+   * request waits for startup wins: the request fails before anything is
+   * written, so a person's Stop never lets a queued action through.
+   */
+  private async request(
+    method: string,
+    params: unknown,
+    admit?: () => void
+  ): Promise<unknown> {
+    const { stops } = this;
+    await this.halting;
     if (!this.process && !this.starting) {
       this.starting = this.start().finally(() => {
         this.starting = null;
@@ -130,14 +143,23 @@ export class BundledMcp {
     if (this.starting) {
       await this.starting;
     }
-    return await this.send(method, params);
+    if (this.stops !== stops) {
+      throw new Error(`${this.prefix}_stopped`);
+    }
+    return await this.send(method, params, admit);
   }
 
-  private async send(method: string, params: unknown): Promise<unknown> {
+  /** `admit` runs synchronously just before the write; throwing sends nothing. */
+  private async send(
+    method: string,
+    params: unknown,
+    admit?: () => void
+  ): Promise<unknown> {
     const child = this.process;
     if (!child) {
       throw new Error(`${this.prefix}_disconnected`);
     }
+    admit?.();
     const id = ++this.sequence;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -169,14 +191,10 @@ export class BundledMcp {
   }
 
   private async start(): Promise<void> {
-    const runtime = runtimeDirectory();
     const command = await this.command();
     const child = this.launch(command.executable, command.args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        PATH: `${runtime}${delimiter}${process.env.PATH ?? ""}`,
-      },
+      env: { ...process.env, ...command.env },
     });
     this.process = child;
     this.stderr = new StderrRing();
@@ -269,6 +287,19 @@ export class BundledMcp {
 
   /** Stops the server and waits for it to exit, e.g. before its profile changes. */
   async stop(): Promise<void> {
+    this.stops++;
+    const halting = this.halt();
+    this.halting = halting;
+    try {
+      await halting;
+    } finally {
+      if (this.halting === halting) {
+        this.halting = undefined;
+      }
+    }
+  }
+
+  private async halt(): Promise<void> {
     // A failed start leaves no process to stop; its caller already has the error.
     await this.starting?.catch(() => null);
     const child = this.process;
@@ -304,7 +335,12 @@ export class BundledMcp {
     this.waiting.clear();
   }
 
-  async call(name: string, args: unknown): Promise<unknown> {
+  /** `admit` rechecks authority immediately before a tool call is dispatched. */
+  async call(
+    name: string,
+    args: unknown,
+    admit?: () => void
+  ): Promise<unknown> {
     if (name === "tools/list" || name === "tools/describe") {
       const { tools } = z
         .object({
@@ -318,7 +354,7 @@ export class BundledMcp {
             })
           ),
         })
-        .parse(await this.request("tools/list", {}));
+        .parse(await this.request("tools/list", {}, admit));
       if (name === "tools/describe") {
         const input = z.object({ name: z.string() }).parse(args);
         const tool = tools.find((item) => item.name === input.name);
@@ -335,6 +371,10 @@ export class BundledMcp {
         })),
       };
     }
-    return await this.request("tools/call", { name, arguments: args ?? {} });
+    return await this.request(
+      "tools/call",
+      { name, arguments: args ?? {} },
+      admit
+    );
   }
 }

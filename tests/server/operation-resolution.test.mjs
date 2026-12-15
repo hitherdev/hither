@@ -22,7 +22,7 @@ test("operation resolution", async () => {
     "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'fixture',?,?)"
   ).run(deviceId, hash("device"), helperProtocolVersion);
   db.prepare(
-    'INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,\'agent\',?,\'active\',0,0,\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\')'
+    'INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions,approved_permissions) VALUES(?,\'agent\',?,\'active\',0,0,\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\',\'{"read": "all", "write": "all", "terminal": "sandboxed", "browser": true, "mcp": false}\')'
   ).run(grantId, deviceId);
   const { token } = oauthTokenFixture(db, "agent");
   const calls = [];

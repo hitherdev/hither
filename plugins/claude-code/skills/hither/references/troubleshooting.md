@@ -12,7 +12,8 @@ For people and agents when setup or a call goes wrong. Find the symptom, then do
 | `devices` `list` is empty, `no_computer`, or the machine never appears | Approval isn't finished, or the helper isn't running | Ask the person to finish approving. `hither doctor` (or `hither status`) on the machine checks the helper, service and connection. |
 | The setup link expired | It passed its [time limit](how-it-works.md#time-limits) | Call `devices` `connect` again for a new link. |
 | `duration_requires_temporary` | `durationSeconds` was passed on a lasting connection | Pass `temporary: true` with `durationSeconds`, or omit `durationSeconds`. |
-| `permission_required` or `device_operation_not_allowed` | The connection doesn't allow that operation or folder | Tell the person which permission the task needs. They can change it in the dashboard or on the setup page. |
+| `permission_required` or `device_operation_not_allowed` | The connection doesn't allow that operation or folder | Tell the person which permission the task needs. The dashboard can restore what was approved on the machine; anything more is approved in Hither on the machine. |
+| `local_approval_required`, `exceeds_local_approval` or `local_approval_expired` | The helper has no record of approving this access on the machine, or the record is lower or has ended | Don't retry. Ask the person to approve the access on the machine, or to connect again. |
 | `connection_limit_or_identity_expired` | An anonymous agent hit its limit or expired | Finish or drop a connection, or sign in to an account. |
 | `account_agent_required` or `anonymous_oauth_required` | Only an account agent can ask to keep access, and only an anonymous agent can be saved to an account | See [keep access](https://hither.dev/skill.md#keep-access). |
 | `extension_unavailable` | The connection ended more than 12 hours ago or didn't end by expiring | Tell the person. Ask for a new connection if they want one. |
@@ -30,6 +31,11 @@ For people and agents when setup or a call goes wrong. Find the symptom, then do
 | `transfer_not_queueable` | `jobs` `queue` was given a transfer | Call `transfer` directly; it waits for the machine by itself. |
 | `waiting_on_person` | A macOS privacy prompt may be open on the machine | Ask the person to answer it, then call `jobs` `wait` again. |
 | `desktop_accessibility_required` or `desktop_screen_recording_required` | macOS hasn't granted Hither Accessibility or Screen Recording | Give the person the System Settings instruction from the error (or Privacy permissions in the Hither menu bar icon). Retry once they say it's done. If Screen Recording still fails, ask them to quit and reopen Hither. |
+| `browser_busy` | Another agent is using that browser profile | Retry in a few minutes. It frees up when that agent calls `release`, idles for two minutes or loses access. |
+| `browser_taken_over` | The person took over the agent browser | Nothing was sent. Ask them to choose **Return control** in Hither when they finish. Don't retry in a loop. |
+| `browser_snapshot_required` | Your refs predate a navigation, a browser restart, or a change of control | Nothing was sent. Take a new `snapshot` and use its refs. |
+| `browser_control_lost` | Control changed while your call ran | Its effect is unknown. Take a new `snapshot` and check the page; never repeat a submit or payment blindly. |
+| `browser_profile_missing` | The browser copy the person chose for agents can't be read | Nothing was sent. Ask them to choose **Use the default browser profile instead** or copy their sign-ins again in Hither. |
 | `desktop_graphical_session_required` | The machine has no graphical desktop session | Desktop tools aren't available on headless machines. Use files, Terminal or Browser instead. |
 | `device_offline` | The machine is asleep or offline | Drop the work or [queue it](operations.md#queue-work-for-later). |
 | `outcome_unknown` | The call may have run | Don't retry. [Resolve it](operations.md#resolve-an-uncertain-outcome). |

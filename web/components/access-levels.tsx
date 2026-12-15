@@ -68,7 +68,7 @@ const unavailable: Record<Level, (context: Context) => string | null> = {
       : "This agent only asked to read files.",
   full: ({ current, temporary }) => {
     if (temporary) {
-      return "Not available for 24-hour connections.";
+      return "Not available for temporary connections.";
     }
     return current.desktop || current.mcp
       ? null
@@ -95,10 +95,10 @@ function listPhrase(parts: string[]) {
 
 function levelDetail(level: Level, { requested, current }: Context): string {
   if (level === "look") {
-    return "Read files on this computer. It can’t change anything, run commands or open a browser.";
+    return "Read files. Nothing else.";
   }
   if (level === "custom") {
-    return "Pick files, Terminal, browser and other tools yourself.";
+    return "Pick each one yourself.";
   }
   const saves = levelPermissions("work", {
     requested,
@@ -118,7 +118,7 @@ function levelDetail(level: Level, { requested, current }: Context): string {
     ...(current.desktop ? ["control of your screen and apps"] : []),
     ...(current.mcp ? ["the MCP servers from your other AI apps"] : []),
   ];
-  return `Everything above, plus ${extra.join(", plus ")}. These run outside the sandbox, and your computer asks you about each one.`;
+  return `Everything above, plus ${extra.join(", plus ")}. These run outside the sandbox. Your computer asks about each one.`;
 }
 
 const levelIcons: Record<Level, ReactNode> = {
@@ -202,6 +202,35 @@ function LevelOption({
   );
 }
 
+function selectedAccess(
+  level: Level | null,
+  custom: Permissions,
+  context: Context
+) {
+  if (!level) {
+    return null;
+  }
+  const value = level === "custom" ? custom : levelPermissions(level, context);
+  return { level, value, commands: grants(value, "terminal") };
+}
+
+function ApprovalNotice({
+  commands,
+  accessEnds,
+}: {
+  commands: boolean | undefined;
+  accessEnds: ReactNode;
+}) {
+  return (
+    <p className="text-muted-foreground mt-4 text-sm">
+      Nothing runs until you approve on the machine.{" "}
+      {commands && (
+        <>Commands run under your user account until {accessEnds}.</>
+      )}
+    </p>
+  );
+}
+
 export function AccessLevels({
   requested,
   current,
@@ -227,6 +256,7 @@ export function AccessLevels({
   // Follows the connection's permissions until the person edits them here.
   const [draft, setDraft] = useState<Permissions | null>(null);
   const custom = draft ?? current;
+  const choice = selectedAccess(selected, custom, context);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const option = (level: Level, children?: ReactNode) => (
@@ -239,14 +269,11 @@ export function AccessLevels({
       {children}
     </LevelOption>
   );
-  async function confirm(level: Level) {
+  async function confirm(level: Level, permissions: Permissions) {
     setSaving(true);
     setError(undefined);
     try {
-      await save(
-        level,
-        level === "custom" ? custom : levelPermissions(level, context)
-      );
+      await save(level, permissions);
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : String(error_));
     } finally {
@@ -254,7 +281,7 @@ export function AccessLevels({
     }
   }
   return (
-    <section className="mb-7" aria-labelledby="level-heading">
+    <section aria-labelledby="level-heading">
       <h2 id="level-heading" className="mb-3 font-sans text-base font-semibold">
         What it may do
       </h2>
@@ -287,10 +314,7 @@ export function AccessLevels({
           )}
         </div>
       </div>
-      <p className="text-muted-foreground mt-4 text-sm">
-        Nothing runs until you approve on your computer. After that, commands
-        run as your computer user until {accessEnds}.
-      </p>
+      <ApprovalNotice commands={choice?.commands} accessEnds={accessEnds} />
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <Button
           type="button"
@@ -298,8 +322,8 @@ export function AccessLevels({
           variant={selected === "full" ? "destructive" : "default"}
           disabled={!selected || saving}
           onClick={async () => {
-            if (selected) {
-              await confirm(selected);
+            if (choice) {
+              await confirm(choice.level, choice.value);
             }
           }}
         >

@@ -1,12 +1,24 @@
+import { z } from "zod";
+
+import { consentLabel } from "../../shared/consent-label";
 import { ask, dialogAvailable, notify } from "../consent-dialog";
 import { withInteraction } from "../local-interaction";
 import { humanError } from "../prompt";
-import { changeBrowserCopy, stopImportedBrowser } from "./browser";
 import {
-  defaultBrowserProfile,
+  agentBrowserStatus,
+  changeBrowserCopy,
+  openAgentBrowser,
+  returnAgentBrowser,
+  stopImportedBrowser,
+} from "./browser";
+import {
   importBrowserSession,
+  listImportedProfiles,
+  readImportedProfile,
   removeImportedProfile,
   resolveSourceProfile,
+  selectProfile,
+  selectedProfile,
 } from "./profiles";
 import {
   browserSources,
@@ -16,49 +28,136 @@ import {
 import type { SourceEnvironment } from "./sources";
 
 export interface BrowserMenuItem {
+  icon?: string;
   id?: string;
   title: string;
   enabled?: boolean;
   items?: BrowserMenuItem[];
 }
 
-export async function browserMenu(
-  context: SourceEnvironment = sourceEnvironment(),
-  dialogs = dialogAvailable()
-): Promise<BrowserMenuItem> {
-  const copy = await defaultBrowserProfile();
-  const items: BrowserMenuItem[] = [
-    {
-      title: copy
-        ? `Agents use: copy of ${copy.name}, copied ${copyAge(copy.importedAt)}`
-        : "Agents use: a blank browser",
-      enabled: false,
-    },
-  ];
-  if (!dialogs) {
-    return { title: "Browser", items };
+type Status = Awaited<ReturnType<typeof agentBrowserStatus>>;
+type Copy = Awaited<ReturnType<typeof readImportedProfile>> | undefined;
+
+/** What agents use now, then who holds it: facts, not actions. */
+function statusLines(status: Status, copy: Copy): BrowserMenuItem[] {
+  let summary = "Separate from your everyday browser";
+  if (status.missing) {
+    summary = "Choose another browser in Sign-ins";
+  } else if (copy) {
+    summary = `Sign-ins from ${copy.name}`;
   }
+  const lines: BrowserMenuItem[] = [
+    { title: summary, icon: copy?.source, enabled: false },
+  ];
+  if (status.heldByPerson) {
+    lines.push({ title: "Browser automation paused", enabled: false });
+  } else if (status.controller) {
+    lines.push({
+      title: `In use by ${status.controller}`,
+      enabled: false,
+    });
+  }
+  if (copy) {
+    lines.push({
+      title: `Updated ${copyAge(copy.importedAt)}`,
+      enabled: false,
+    });
+  }
+  return lines;
+}
+
+/** Open, Take over or Return control, and which profile agents use. */
+function controlItems(status: Status): BrowserMenuItem[] {
+  const items: BrowserMenuItem[] = [];
+  const canOpen = status.visible && !status.missing;
+  if (canOpen) {
+    items.push({ id: "browser:open", title: "Open agent browser" });
+  }
+  if (status.otherProfileHeld) {
+    items.push({ id: "browser:return", title: "Release other profile" });
+  } else if (status.heldByPerson) {
+    items.push({ id: "browser:return", title: "Return control" });
+  } else if (canOpen) {
+    items.push(
+      status.controller
+        ? { id: "browser:takeover", title: "Pause AI & take over" }
+        : { id: "browser:signin", title: "Sign in yourself" }
+    );
+  }
+  return items;
+}
+
+async function profileItems(
+  status: Status,
+  copy: Copy
+): Promise<BrowserMenuItem[]> {
+  const items: BrowserMenuItem[] = [];
+  if (copy || status.missing) {
+    items.push({
+      id: "browser:use:blank",
+      title: "Use the default browser profile instead",
+    });
+  }
+  for (const other of await listImportedProfiles()) {
+    if (other.id !== copy?.id) {
+      items.push({
+        id: `browser:use:${other.id}`,
+        title: `Use copy of ${other.name}`,
+        icon: other.source,
+      });
+    }
+  }
+  return items;
+}
+
+/** Copying asks in a dialog, so it is offered only where one can show. */
+async function copyItems(
+  context: SourceEnvironment,
+  copy: Copy
+): Promise<BrowserMenuItem[]> {
   const sources: BrowserMenuItem[] = [];
   for (const source of browserSources) {
     for (const profile of await discoverMenuProfiles(source, context)) {
       sources.push({
         id: `browser:copy:${source.id}:${encodeURIComponent(profile.directory)}`,
         title: `${source.name} · ${profile.name}`,
+        icon: source.id,
       });
     }
   }
-  items.push({
-    title: "Copy sign-ins from",
-    items: sources,
-    enabled: sources.length > 0,
-  });
+  const items: BrowserMenuItem[] = [
+    {
+      title: "Copy from",
+      items: sources,
+      enabled: sources.length > 0,
+    },
+  ];
   if (copy) {
     items.push(
-      { id: "browser:refresh", title: "Refresh copy" },
-      { id: "browser:remove", title: "Remove copy" }
+      { id: "browser:refresh", title: "Update sign-ins from the same browser" },
+      { id: "browser:remove", title: "Delete copy and its sign-ins…" }
     );
   }
-  return { title: "Browser", items };
+  return items;
+}
+
+export async function browserMenu(
+  context: SourceEnvironment = sourceEnvironment(),
+  dialogs = dialogAvailable()
+): Promise<BrowserMenuItem> {
+  const status = await agentBrowserStatus();
+  const copy = status.selected
+    ? await readImportedProfile(status.selected.id)
+    : undefined;
+  return {
+    title: "Browser",
+    items: [
+      ...statusLines(status, copy),
+      ...controlItems(status),
+      ...(await profileItems(status, copy)),
+      ...(dialogs ? await copyItems(context, copy) : []),
+    ],
+  };
 }
 
 export async function browserClicked(
@@ -67,6 +166,23 @@ export async function browserClicked(
 ): Promise<boolean> {
   if (!id.startsWith("browser:")) {
     return false;
+  }
+  // Opening, Take over, Return control and choosing a profile ask nothing.
+  if (
+    id === "browser:open" ||
+    id === "browser:takeover" ||
+    id === "browser:signin"
+  ) {
+    await openAgentBrowser(id !== "browser:open");
+    return true;
+  }
+  if (id === "browser:return") {
+    returnAgentBrowser();
+    return true;
+  }
+  if (id.startsWith("browser:use:")) {
+    await chooseProfile(id.slice("browser:use:".length));
+    return true;
   }
   if (!dialogAvailable()) {
     return true;
@@ -82,8 +198,16 @@ export async function browserClicked(
   return true;
 }
 
+/** Which profile agents use when they name none: "blank" or a copy's ID. */
+export async function chooseProfile(profile: string): Promise<void> {
+  if (profile !== "blank" && !z.uuid().safeParse(profile).success) {
+    throw new Error("invalid_browser_profile");
+  }
+  await selectProfile(profile);
+}
+
 async function changeCopy(id: string): Promise<void> {
-  const copy = await defaultBrowserProfile();
+  const copy = await selectedProfile();
   if (id === "browser:remove") {
     await removeCopy(copy);
     return;
@@ -93,8 +217,12 @@ async function changeCopy(id: string): Promise<void> {
     throw new Error("source_profile_missing");
   }
   const selected = await resolveSourceProfile(source, { directory: profile });
-  const sourceName = `${selected.source.name} · ${selected.profile.name}`;
-  const replacement = copy ? ` This replaces the copy of ${copy.name}.` : "";
+  const sourceName = consentLabel(
+    `${selected.source.name} · ${selected.profile.name}`
+  );
+  const replacement = copy
+    ? ` This replaces the copy of ${consentLabel(copy.name)}.`
+    : "";
   if (
     (await ask(
       `Copy cookies, history and bookmarks from ${sourceName} into the agent's browser? Passwords, tabs, extensions and local storage are never copied. Any agent with Browser permission on this computer can use the copied sign-ins.${replacement} The source browser can stay open.`
@@ -117,7 +245,7 @@ async function copyWithRetry(
     try {
       const result = await importBrowserSession(source, undefined, {
         sourceDirectory: profile,
-        defaultCopy: true,
+        select: true,
         replaceId,
         approve: async () => true,
       });
@@ -159,7 +287,7 @@ function copyAge(date: string): string {
 }
 
 async function removeCopy(
-  copy: Awaited<ReturnType<typeof defaultBrowserProfile>>
+  copy: Awaited<ReturnType<typeof selectedProfile>>
 ): Promise<void> {
   if (!copy) {
     return;
@@ -177,7 +305,7 @@ async function removeCopy(
 
 function copySource(
   id: string,
-  copy: Awaited<ReturnType<typeof defaultBrowserProfile>>
+  copy: Awaited<ReturnType<typeof selectedProfile>>
 ) {
   if (id === "browser:refresh") {
     return { source: copy?.source, profile: copy?.sourceProfile };
