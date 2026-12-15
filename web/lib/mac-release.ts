@@ -32,8 +32,10 @@ export function macInstaller(
   release: ReleaseManifest | null,
   arch: MacArch
 ): string | null {
-  const file = release?.targets[`darwin-${arch}`]?.installer;
-  return release && file ? downloadPath(release.version, file) : null;
+  const artifact = release?.targets[`darwin-${arch}`];
+  return release && artifact?.installer
+    ? downloadPath(artifact.version ?? release.version, artifact.installer)
+    : null;
 }
 
 // A link only: the app checks the signature of every update it installs.

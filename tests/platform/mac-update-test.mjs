@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import {
   copyFile,
   mkdir,
@@ -36,8 +36,9 @@ const server = createServer((request, response) => {
   if (request.url === "/downloads/latest.json" && latest) {
     send(200, latest);
   } else if (request.url === `/downloads/2.0.0/${archive}`) {
-    response.writeHead(200);
-    createReadStream(join(releases, "2.0.0", archive)).pipe(response);
+    const file = join(releases, "2.0.0", archive);
+    response.writeHead(200, { "content-length": statSync(file).size });
+    createReadStream(file).pipe(response);
   } else {
     send(404);
   }

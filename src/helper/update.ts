@@ -61,15 +61,7 @@ export interface AvailableRelease {
 }
 export type UpdateCheck = "current" | "ready" | "busy" | "scheduled";
 
-/** Reads and verifies the signed manifest, returning a newer release for this target. */
-async function latestRelease(
-  origin: string,
-  key = releaseKey,
-  installed = releaseInfo()
-): Promise<AvailableRelease | null> {
-  if (!key || !installed) {
-    throw new Error("updates_unavailable");
-  }
+async function verifiedManifest(origin: string, key: string) {
   const response = await fetch(`${origin}${latestPath}`, {
     redirect: "error",
     cache: "no-store",
@@ -94,16 +86,29 @@ async function latestRelease(
   ) {
     throw new Error("release_signature_invalid");
   }
-  const manifest = releaseManifest.parse(JSON.parse(signed.manifest));
+  return releaseManifest.parse(JSON.parse(signed.manifest));
+}
+
+/** A newer signed release for this target, if there is one. */
+async function latestRelease(
+  origin: string,
+  key = releaseKey,
+  installed = releaseInfo()
+): Promise<AvailableRelease | null> {
+  if (!key || !installed) {
+    throw new Error("updates_unavailable");
+  }
+  const manifest = await verifiedManifest(origin, key);
   if (manifest.origin !== installed.origin) {
     throw new Error("release_origin_mismatch");
   }
   const artifact =
     manifest.targets[installed.target as keyof typeof manifest.targets];
-  if (!newerRelease(manifest.version, installed.version) || !artifact) {
+  const version = artifact?.version ?? manifest.version;
+  if (!artifact || !newerRelease(version, installed.version)) {
     return null;
   }
-  return { version: manifest.version, artifact };
+  return { version, artifact };
 }
 
 /** Streams an archive to disk and checks its size and digest before use. */

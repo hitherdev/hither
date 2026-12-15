@@ -195,6 +195,15 @@ try {
     null,
     "a release without a disk image offers no download"
   );
+  Object.assign(mac.targets["darwin-x64"], {
+    installer: "Hither-mac-x64.dmg",
+    version: "0.1.9",
+  });
+  assert.equal(
+    macInstaller(mac, "x64"),
+    "/downloads/0.1.9/Hither-mac-x64.dmg",
+    "a Mac the latest release skipped gets the last one built for it"
+  );
   // Real timers: the page waits 2.5 s for another app to take focus.
   const opened = new EventTarget();
   const untouched = new EventTarget();
