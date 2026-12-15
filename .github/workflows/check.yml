@@ -42,8 +42,8 @@ jobs:
           macos=true
           windows=true
 
-          macos_re='^(src/helper/terminal/|src/helper/plugins/|src/helper/(default-blocks|shutdown|state|mcp|health|revocations)\.ts$|src/shared/|tests/helper/sandbox\.test\.mjs$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
-          windows_re='^(src/helper/(service|release|update|state|bundle-info|app-entry|takeover)\.ts$|scripts/(build-helper|stage-tools)\.mjs$|packages/helper-tools/|src/shared/|public/install\.ps1$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+          macos_re='^(src/helper/terminal/|src/helper/plugins/|src/helper/(default-blocks|policy|shutdown|state|mcp|health|revocations)\.ts$|src/shared/|tests/helper/(sandbox|policy)\.test\.mjs$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
+          windows_re='^(src/helper/(service|release|update|state|bundle-info|app-entry|takeover|default-blocks|policy)\.ts$|scripts/(build-helper|stage-tools)\.mjs$|packages/helper-tools/|src/shared/|public/install\.ps1$|tests/helper/policy\.test\.mjs$|tests/platform/(windows-service-test\.mjs|installer-windows-test\.ps1)$|tests/support/rolldown\.mjs$|vite\.config\.ts$|package\.json$|bun\.lock$|\.github/actions/setup/|\.github/workflows/check\.yml$)'
 
           match_paths() {
             local files="$1"
@@ -160,6 +160,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+      - name: Verify file permissions with unreadable protected folders
+        run: npx vp test tests/helper/policy.test.mjs -t "unreadable default folders"
       - name: Test real Windows background startup
         run: node tests/platform/windows-service-test.mjs
       - name: Test release install
@@ -177,6 +179,8 @@ jobs:
         with:
           sandbox: "true"
           bun: "false"
+      - name: Verify file permissions with unreadable protected folders
+        run: npx vp test tests/helper/policy.test.mjs -t "unreadable default folders"
       - name: Verify macOS sandbox boundaries
         run: npx vp test tests/helper/sandbox.test.mjs
 

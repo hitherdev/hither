@@ -1,11 +1,72 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { test, vi } from "vite-plus/test";
 
 import { checkFilePath, checkOperation } from "../../src/helper/policy.ts";
+
+test.each(["EPERM", "EACCES"])(
+  "unreadable default folders do not block unrelated file operations (%s)",
+  async (code) => {
+    const dir = await mkdtemp(join(tmpdir(), "hither-policy-denied-"));
+    vi.stubEnv("HITHER_STATE_DIR", join(dir, "state"));
+    const privateDir = join(dir, "private");
+    const physicalDir = join(dir, "private-target");
+    const opaqueDir = join(dir, "opaque");
+    const deniedTarget = join(dir, "denied.txt");
+    const safeFile = join(dir, "safe.txt");
+    vi.doMock("../../src/helper/default-blocks.ts", async (original) => ({
+      ...(await original()),
+      privatePaths: [privateDir, opaqueDir],
+    }));
+    vi.resetModules();
+    vi.doMock("../../src/helper/files/access.ts", async (original) => ({
+      ...(await original()),
+      async realpath(path) {
+        if ([privateDir, opaqueDir, deniedTarget].includes(path)) {
+          throw Object.assign(new Error("permission denied"), { code });
+        }
+        return await realpath(path);
+      },
+    }));
+    try {
+      await mkdir(physicalDir);
+      await mkdir(opaqueDir);
+      const alias = join(dir, "alias");
+      await symlink(physicalDir, privateDir, "junction");
+      await symlink(opaqueDir, alias, "junction");
+      await writeFile(safeFile, "fixture");
+      for (const root of [physicalDir, opaqueDir]) {
+        await writeFile(join(root, "blocked.txt"), "fixture");
+      }
+      const { checkFilePath } = await import("../../src/helper/policy.ts");
+      await checkFilePath(undefined, safeFile, "read");
+      await checkFilePath(undefined, join(dir, "new.txt"), "write");
+      for (const root of [privateDir, physicalDir, opaqueDir, alias]) {
+        await assert.rejects(
+          checkFilePath(undefined, join(root, "blocked.txt")),
+          /secret_path_blocked/
+        );
+      }
+      await assert.rejects(checkFilePath(undefined, deniedTarget), { code });
+    } finally {
+      vi.doUnmock("../../src/helper/files/access.ts");
+      vi.doUnmock("../../src/helper/default-blocks.ts");
+      vi.resetModules();
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+);
 
 test("policy", async () => {
   const dir = await mkdtemp(join(tmpdir(), "hither-policy-"));
