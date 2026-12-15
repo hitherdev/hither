@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { enterCode } from "./consent-dialog";
@@ -9,8 +8,8 @@ import { HelperStoppedError, contactHelper } from "./local-control";
 import { withInteraction } from "./local-interaction";
 import { serviceBundle } from "./mac-install";
 import { macBundleRoot } from "./release";
-import { serviceInstall } from "./service";
 import { configPath, readConfig, stateDir, baseUrl } from "./state";
+import { runningHelperOutdated, takeOver } from "./takeover";
 
 function parseSetupCode(value: string) {
   const match = /^(C|E)-([A-F0-9]{12})$/.exec(value.trim().toUpperCase());
@@ -25,7 +24,7 @@ function parseSetupCode(value: string) {
     code,
   };
 }
-export async function macSetup(prefilled?: string): Promise<boolean> {
+export async function enterSetup(prefilled?: string): Promise<boolean> {
   return await withInteraction(async () => {
     const entered =
       prefilled ??
@@ -44,11 +43,8 @@ export async function macSetup(prefilled?: string): Promise<boolean> {
     return true;
   });
 }
-export async function openMacApp(): Promise<void> {
-  const root = macBundleRoot();
-  if (!root) {
-    throw new Error("mac_app_bundle_required");
-  }
+/** Opening Hither from its icon: set it up, start it, or show its window. */
+export async function openApp(): Promise<void> {
   if (existsSync(configPath)) {
     const config = await readConfig();
     if (config.url !== baseUrl) {
@@ -56,8 +52,11 @@ export async function openMacApp(): Promise<void> {
         "device_paired_to_different_service_use_separate_state_directory"
       );
     }
-    // A running helper owns its window. Never replace it during live work.
+    // A running helper owns its window. Opening a newer release replaces it.
     try {
+      if (await runningHelperOutdated()) {
+        await startThisRelease();
+      }
       if (!(await contactHelper("ui.open", {})).accepted) {
         await openAfterStartup();
       }
@@ -67,16 +66,22 @@ export async function openMacApp(): Promise<void> {
         throw error;
       }
     }
-  } else if (!(await macSetup())) {
+  } else if (!(await enterSetup())) {
     return;
   }
-
-  const bundle = await serviceBundle(root, homedir(), stateDir);
-  await serviceInstall(join(bundle, "Contents/MacOS/Hither"));
+  await startThisRelease();
   await openAfterStartup();
 }
 
-// launchctl returns before the helper is listening. Only retry a known
+/** Installs this copy where it belongs and makes it the running helper. */
+export async function startThisRelease(): Promise<void> {
+  const root = macBundleRoot();
+  await takeOver(
+    root ? await serviceBundle(root, homedir(), stateDir) : undefined
+  );
+}
+
+// The service manager returns before the helper is listening. Only retry a known
 // not-started result, never a request whose outcome is unknown.
 async function openAfterStartup() {
   for (let ms = 40; ms <= 5120; ms *= 2) {

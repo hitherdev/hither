@@ -85,13 +85,12 @@ export interface ConsoleData {
   enrollments: { id: string; device_id: string | null; expires_at: number }[];
 }
 export interface Enrollment {
-  setupCode?: string;
+  setupCode: string;
   id: string;
   code: string;
   expiresAt: number;
   installCommand: string;
   windowsInstallCommand: string;
-  existingCommand: string;
 }
 const permissionInput = z.object({
   permissions: permissionsSchema,

@@ -15,10 +15,14 @@ const releaseVersion = z.string().regex(/^\d+\.\d+\.\d+$/);
 const artifactFile =
   /^(?:hither-(?:linux|win32)-(?:arm64|x64)\.tar\.gz|Hither-mac-(?:arm64|x64)\.zip)$/;
 
+const installerFile = /^Hither-mac-(?:arm64|x64)\.dmg$/;
+
 const artifact = z.object({
   file: z.string().regex(artifactFile),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   size: z.number().int().positive().max(500_000_000),
+  /** The disk image people download by hand; updates use the archive. */
+  installer: z.string().regex(installerFile).optional(),
 });
 export type ReleaseArtifact = z.infer<typeof artifact>;
 export const releaseManifest = z.object({
@@ -45,7 +49,14 @@ export const latestKey = "helper/latest.json";
 export const downloadKey = (version: string, file: string) =>
   `helper/${version}/${file}`;
 export const downloadPattern =
-  /^\/downloads\/(\d+\.\d+\.\d+)\/((?:hither-(?:linux|win32)-(?:arm64|x64)\.tar\.gz|Hither-mac-(?:arm64|x64)\.zip))$/;
+  /^\/downloads\/(\d+\.\d+\.\d+)\/((?:hither-(?:linux|win32)-(?:arm64|x64)\.tar\.gz|Hither-mac-(?:arm64|x64)\.(?:zip|dmg)))$/;
+
+export function downloadType(file: string): string {
+  if (file.endsWith(".dmg")) {
+    return "application/x-apple-diskimage";
+  }
+  return file.endsWith(".zip") ? "application/zip" : "application/gzip";
+}
 
 export function newerRelease(version: string, current: string): boolean {
   const incoming = releaseVersion.parse(version).split(".").map(Number);

@@ -13,9 +13,10 @@ Add `{{origin}}/mcp` to your app as an MCP server. Coding agents can usually do 
 1. Ask your agent: "Connect my machine with Hither."
 2. Open the link it gives you on the machine it should use. Chatting from your phone? It can email you the link.
 3. Choose what the agent can use: Files, Terminal, Browser (beta), Desktop (beta) or MCP servers.
-4. Run the setup command the page shows. Review the request in the helper window and approve only the access you want to give. Over SSH or without a desktop, use the terminal prompts.
+4. Choose **Open in Hither**. If you don't have Hither yet, the page shows how to install it: a disk image on Mac, one command on Windows and Linux.
+5. Review the request in the helper window and approve only the access you want to give. Over SSH or without a desktop, use the terminal prompts.
 
-The command installs the helper with its window and menu bar or tray icon. It needs no Node or other runtime. If Hither is already installed, `hither pair CODE` with the code from the page skips the install.
+On Mac, Hither goes in Applications, whether you use the disk image or the Terminal command. On Windows and Linux it's in the Start or applications menu. It needs no Node or other runtime. Installing again over an older Hither updates it and keeps your agents connected. `hither pair CODE` connects from a terminal with the code from the page.
 
 On a Linux desktop using X11, the window, tray and desktop Stop control need `libxkbcommon-x11-0` and `libxcb-xkb1` (on Debian and Ubuntu: `sudo apt install libxkbcommon-x11-0 libxcb-xkb1`). Without them the helper still runs, but desktop control stays off because Hither can't show its Stop control.
 

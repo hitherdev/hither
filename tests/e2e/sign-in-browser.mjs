@@ -563,6 +563,17 @@ async function exerciseShellControls(page, { origin, setupUrl, setupCode }) {
     await page.evaluate("document.body.innerText"),
     /commands run/i
   );
+  await page.evaluate(
+    `Array.from(document.querySelectorAll("button")).find((b) => b.textContent.includes("I don’t have Hither")).click()`
+  );
+  await page.wait('[role="tabpanel"] pre');
+  assert.match(
+    await page.evaluate(
+      'document.querySelector("[role=tabpanel] pre").textContent'
+    ),
+    new RegExp(setupCode.slice(2)),
+    "Installing shows this computer's command with its code"
+  );
   await assertPhoneLayout(page, ".setup");
   console.log(
     "PASS: phone dashboard drawer navigates, and setup requires a level and reveals file permissions under Custom without horizontal scroll"

@@ -62,11 +62,20 @@ if [ "$os" = darwin ]; then
   # A signed app: ditto keeps its signature intact.
   /usr/bin/ditto -x -k "${work}/${file}" "${work}/app"
   test -x "${work}/app/Hither.app/Contents/MacOS/Hither" || { echo 'Invalid Hither app archive.' >&2; exit 1; }
-  if [ -d "${install_dir}/Hither.app" ]; then
-    mv "${install_dir}/Hither.app" "${work}/previous.app"
+  # Applications, like the disk image; a separate setup keeps its own copy.
+  apps="$install_dir"
+  if [ "$base_url" = 'https://hither.dev' ] && [ -z "${HITHER_STATE_DIR:-}" ]; then
+    apps=/Applications
+    if [ ! -w "$apps" ]; then apps="${HOME}/Applications"; mkdir -p "$apps"; fi
   fi
-  mv "${work}/app/Hither.app" "${install_dir}/Hither.app"
-  executable="${install_dir}/Hither.app/Contents/MacOS/Hither"
+  if [ -d "${apps}/Hither.app" ]; then
+    mv "${apps}/Hither.app" "${work}/previous.app"
+  fi
+  /usr/bin/ditto "${work}/app/Hither.app" "${apps}/Hither.app"
+  # Open in Hither links work at once, without waiting for Spotlight.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${apps}/Hither.app" || true
+  executable="${apps}/Hither.app/Contents/MacOS/Hither"
+  echo "Hither is in ${apps}."
 else
   release="${install_dir}/releases/${version}"
   if [ ! -x "${release}/hither" ]; then
@@ -101,19 +110,28 @@ if [ "$os" = linux ] && [ -n "${DISPLAY:-}" ] && command -v ldconfig >/dev/null 
     printf '  The Hither window needs%s. On Debian or Ubuntu: sudo apt install libxkbcommon-x11-0 libxcb-xkb1\n' "$missing"
   fi
 fi
+paired=0
 if [ -n "$setup_code" ]; then
   window=0
   if [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}$missing" ] && { [ "$os" = darwin ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }; then
     window=1
   fi
   if [ "$1" = "--enroll" ]; then
-    HITHER_SETUP_WINDOW="$window" "$launcher" enroll "$setup_code"
+    HITHER_SETUP_WINDOW="$window" "$launcher" enroll "$setup_code" || paired=$?
   else
-    HITHER_SETUP_WINDOW="$window" "$launcher" pair "$setup_code"
+    HITHER_SETUP_WINDOW="$window" "$launcher" pair "$setup_code" || paired=$?
   fi
 fi
-# Start the helper after pairing, and repair it on reinstall without a new code.
+# Start the installed helper even when the code was refused: an earlier version
+# may still be running.
 if [ -f "${state_dir}/device.json" ]; then "$launcher" service install; fi
+# The new version answers by now, so what earlier setups left can go.
+if [ "$os" = linux ]; then
+  rm -rf "${install_dir}/runtime" "${install_dir}/tray" "${install_dir}/hither-daemon.mjs" "${install_dir}/checksums.json"
+elif [ "$apps" != "$install_dir" ]; then
+  rm -rf "$install_dir"
+fi
+if [ "$paired" -ne 0 ]; then exit "$paired"; fi
 command_name="$(basename "$launcher")"
 if [ "$(command -v "$command_name" || true)" != "$launcher" ]; then
   printf -v command_name '%q' "$launcher"

@@ -178,7 +178,7 @@ class HelperAlreadyRunningError extends Error {
     this.name = "HelperAlreadyRunningError";
   }
 }
-function helperRunning(): boolean {
+export function helperRunning(): boolean {
   if (!existsSync(join(stateDir, "helper.lock"))) {
     return false;
   }

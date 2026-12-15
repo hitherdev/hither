@@ -4,7 +4,15 @@
 // given HITHER_RELEASE_PUBLIC_KEY (base64 raw Ed25519) update themselves.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, cp, mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  cp,
+  mkdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -77,6 +85,13 @@ if (ui && existsSync(ui)) {
 } else {
   console.warn(`No native UI for ${target}; this release runs headless.`);
 }
+if (os !== "darwin") {
+  // The app menu shows this; a Mac bundle carries its own icon.
+  const png = await readFile("public/brand/app-icon-256.png");
+  await (windows
+    ? writeFile(join(output, "hither.ico"), pngIcon(png))
+    : writeFile(join(output, "hither.png"), png));
+}
 await writeFile(
   join(output, "release.json"),
   JSON.stringify({ version, origin, target })
@@ -98,4 +113,17 @@ if (values.archive && os !== "darwin") {
   );
   console.log(`Archived ${archive}`);
 }
+/** An .ico holding one 256-pixel PNG, which Windows reads as it is. */
+function pngIcon(png) {
+  const header = Buffer.alloc(22);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(1, 4);
+  // A width and height of 0 mean 256.
+  header.writeUInt16LE(1, 10);
+  header.writeUInt16LE(32, 12);
+  header.writeUInt32LE(png.length, 14);
+  header.writeUInt32LE(header.length, 18);
+  return Buffer.concat([header, png]);
+}
+
 console.log(`Built ${output} (${version}, ${origin})`);

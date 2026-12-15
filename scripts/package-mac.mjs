@@ -11,6 +11,7 @@ import {
   readdir,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -136,6 +137,34 @@ execFileSync(
   { cwd: output }
 );
 console.log(`Packaged ${join(output, filename)}`);
+if (process.platform === "darwin") {
+  // People download this one: the app beside a link to Applications.
+  const image = join(output, `Hither-mac-${arch}.dmg`);
+  const contents = join(output, "dmg");
+  await rm(contents, { recursive: true, force: true });
+  await mkdir(contents);
+  execFileSync("/usr/bin/ditto", [app, join(contents, "Hither.app")]);
+  await symlink("/Applications", join(contents, "Applications"));
+  execFileSync(
+    "/usr/bin/hdiutil",
+    [
+      "create",
+      "-volname",
+      "Hither",
+      "-srcfolder",
+      contents,
+      "-fs",
+      "HFS+",
+      "-format",
+      "UDZO",
+      "-ov",
+      image,
+    ],
+    { stdio: "inherit" }
+  );
+  await rm(contents, { recursive: true, force: true });
+  console.log(`Packaged ${image}`);
+}
 
 async function machOFiles(directory) {
   const found = [];

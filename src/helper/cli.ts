@@ -1,14 +1,14 @@
 import { helperProtocolVersion } from "../shared/protocol";
+import { openApp } from "./app";
 import { run } from "./connection";
 import { openDeepLink } from "./deep-link";
 import { doctorCommand } from "./doctor";
 import { enroll, pair } from "./enrollment";
 import { localCommand } from "./local-cli";
 import { withInteraction } from "./local-interaction";
-import { openMacApp } from "./mac-app";
 import { applyMacUpdate } from "./mac-update-apply";
 import { macBundleRoot, releaseInfo, uiExecutable } from "./release";
-import { serviceInstall } from "./service";
+import { takeOver } from "./takeover";
 
 function windowSetup() {
   return (
@@ -19,7 +19,7 @@ function windowSetup() {
 }
 
 const commands = new Map<string, (value: string) => Promise<void>>([
-  ["deep-link", openDeepLink],
+  ["open", async (link) => await (link ? openDeepLink(link) : openApp())],
   [
     "pair",
     async (code) =>
@@ -36,7 +36,7 @@ const commands = new Map<string, (value: string) => Promise<void>>([
     "service",
     async (value) => {
       if (value === "install") {
-        await serviceInstall();
+        await takeOver();
         return;
       }
       usage();
@@ -52,7 +52,6 @@ const commands = new Map<string, (value: string) => Promise<void>>([
     },
   ],
   ["status", async () => await localCommand(["status"])],
-  ["open", async () => await localCommand(["open"])],
   ["update", async () => await localCommand(["update"])],
   ["revoke", async () => await localCommand(["revoke"])],
 ]);
@@ -67,9 +66,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     usage(true);
     return;
   }
-  // Opening the Mac app runs setup, or shows the running helper's window.
   if (!command && process.platform === "darwin" && macBundleRoot()) {
-    await openMacApp();
+    await openApp();
     return;
   }
   await dispatch(args);
@@ -125,12 +123,11 @@ function validArguments(args: string[]): boolean {
   const counts: Record<string, number[]> = {
     pair: [2],
     enroll: [2],
-    "deep-link": [2],
     "update-apply": [2],
     run: [1],
     "--version": [1],
     status: [1],
-    open: [1],
+    open: [1, 2],
     update: [1],
     revoke: [1],
     extend: [1, 2],
@@ -180,12 +177,11 @@ function usage(failed = false): void {
     "Usage: hither COMMAND",
     "  pair CODE",
     "  enroll CODE",
-    "  deep-link URL",
     "  update-apply PLAN",
     "  run",
     "  service install",
     "  status",
-    "  open",
+    "  open [LINK]",
     "  update",
     "  doctor [--json] [--fix [--dry-run]]",
     "  revoke",

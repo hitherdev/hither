@@ -210,7 +210,7 @@ test("one helper owns a state directory through concurrent starts and crash reco
       import { localCommand } from "./src/helper/local-cli.ts";
       import { openDeepLink } from "./src/helper/deep-link.ts";
       if (process.argv[2]) {
-        if (process.argv[2] === "deep-link") await openDeepLink(process.argv[3]);
+        if (process.argv[2] === "open") await openDeepLink(process.argv[3]);
         else await localCommand(process.argv.slice(2));
       } else {
       let close;
@@ -397,7 +397,7 @@ test("one helper owns a state directory through concurrent starts and crash reco
         await assert.rejects(
           execute(
             process.execPath,
-            [file, "deep-link", "hither://connect?code=C-123456789ABC"],
+            [file, "open", "hither://connect?code=C-123456789ABC"],
             {
               env: {
                 ...cliEnv,

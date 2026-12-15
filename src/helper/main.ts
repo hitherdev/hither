@@ -12,8 +12,11 @@ main().catch(async (error: unknown) => {
     process.exitCode = 2;
     return;
   }
-  // Opening the Mac app has no terminal to print to.
-  if (process.platform === "darwin" && !process.argv[2] && macBundleRoot()) {
+  // An icon or a setup link has no terminal to print to.
+  const opened =
+    process.argv[2] === "open" ||
+    (!process.argv[2] && macBundleRoot() !== null);
+  if (opened && !process.stderr.isTTY && !process.env.HITHER_NO_TRAY) {
     await notify(humanError(error));
   }
   console.error(humanError(error));

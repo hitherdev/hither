@@ -1,6 +1,7 @@
 import {
   downloadKey,
   downloadPattern,
+  downloadType,
   latestKey,
   latestPath,
 } from "../shared/release";
@@ -56,9 +57,7 @@ async function archiveResponse(
   }
   return new Response(head ? null : object.body, {
     headers: {
-      "Content-Type": match[2]!.endsWith(".zip")
-        ? "application/zip"
-        : "application/gzip",
+      "Content-Type": downloadType(match[2]!),
       "Content-Disposition": `attachment; filename="${match[2]}"`,
       // Helpers compare the length with the signed manifest before reading.
       "Content-Length": String(object.size),

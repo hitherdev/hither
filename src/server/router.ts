@@ -54,7 +54,6 @@ import { tunnelProbe } from "./tunnel-probe";
 export type RoutingContext = Context<{ Bindings: Env }>;
 export interface PageRoutes {
   before: (c: RoutingContext) => Promise<Response | null>;
-  client: (c: RoutingContext) => Response;
   console: (c: RoutingContext) => Promise<Response>;
   auth: (c: RoutingContext) => Promise<Response>;
   complete: (request: Request) => Promise<void>;
@@ -146,8 +145,6 @@ export function createRouter(pages?: PageRoutes) {
       ],
       async (c) => await pages.fallback(c)
     );
-    app.all("/client.command", (c) => pages.client(c));
-    app.all("/client.sh", (c) => pages.client(c));
     app.all("/api/console*", async (c) => await pages.console(c));
     app.all("/api/auth/*", async (c) => await pages.auth(c));
   }

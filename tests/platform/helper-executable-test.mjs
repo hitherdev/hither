@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const directory = await mkdtemp(join(tmpdir(), "hither-executable-"));
+let helperPid;
 try {
   // A copied release folder runs anywhere: no Node, npm or node_modules.
   const release = join(directory, "release");
@@ -34,15 +35,23 @@ try {
     /Usage: hither/
   );
   if (process.platform === "linux") {
-    for (const name of ["systemctl", "loginctl"]) {
-      await writeFile(join(tools, name), "#!/bin/sh\nexit 0\n", {
-        mode: 0o700,
-      });
-    }
+    // Stands in for systemd: a restart really starts the installed command.
+    const pidFile = join(directory, "helper.pid");
+    await writeFile(
+      join(tools, "systemctl"),
+      `#!/bin/sh
+[ "$2" = restart ] || exit 0
+HITHER_SERVICE_MANAGED=1 HITHER_NO_TRAY=1 "${executable}" run >/dev/null 2>&1 &
+echo $! > "${pidFile}"
+`,
+      { mode: 0o700 }
+    );
+    await writeFile(join(tools, "loginctl"), "#!/bin/sh\n", { mode: 0o700 });
     execFileSync(executable, ["service", "install"], {
       env,
       encoding: "utf-8",
     });
+    helperPid = Number(await readFile(pidFile, "utf-8"));
     const { readdir } = await import("node:fs/promises");
     const units = join(directory, ".config/systemd/user");
     const [unit] = await readdir(units);
@@ -54,8 +63,11 @@ try {
     );
   }
   console.log(
-    "PASS: copied release starts without Node or node_modules; Linux service runs the executable with fake service tools"
+    "PASS: copied release starts without Node or node_modules; Linux service install starts the executable and waits until it answers"
   );
 } finally {
+  if (helperPid) {
+    process.kill(helperPid);
+  }
   await rm(directory, { recursive: true, force: true });
 }

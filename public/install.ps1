@@ -75,6 +75,7 @@ $launcherUrl = $baseUrl.Replace('%', '%%')
 $launcherState = $stateDir.Replace('%', '%%')
 $launcherExecutable = $executable.Replace('%', '%%')
 Set-Content -Path $launcher -Value "@echo off`r`nsetlocal`r`nset `"HITHER_URL=$launcherUrl`"`r`nset `"HITHER_STATE_DIR=$launcherState`"`r`n`"$launcherExecutable`" %*`r`n" -Encoding ASCII
+$paired = $true
 if ($PSBoundParameters.ContainsKey('Code')) {
   $previousWindow = $env:HITHER_SETUP_WINDOW
   try {
@@ -82,12 +83,15 @@ if ($PSBoundParameters.ContainsKey('Code')) {
     if ($Enroll) { & $executable enroll $Code }
     else { & $executable pair $Code }
   } finally { $env:HITHER_SETUP_WINDOW = $previousWindow }
-  if ($LASTEXITCODE -ne 0) { throw 'Pairing failed.' }
+  $paired = $LASTEXITCODE -eq 0
 }
+# Start the installed helper even when the code was refused: an earlier version
+# may still be running.
 if (Test-Path (Join-Path $stateDir 'device.json')) {
   & $executable service install
   if ($LASTEXITCODE -ne 0) { throw "Helper startup failed. Run & '$launcher' run to see the error." }
 }
+if (-not $paired) { throw 'Pairing failed.' }
 $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $managementCommand = if ($command -and $command.Source -eq $launcher) { $commandName } else { "& '" + $launcher.Replace("'", "''") + "'" }
 Write-Host "  Check it:    $managementCommand status"

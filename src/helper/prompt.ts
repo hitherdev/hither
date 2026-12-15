@@ -128,7 +128,7 @@ export function connectedPrompt(agent: string, computer: string): string {
 
 const errorMessages: Record<string, string> = {
   already_connected:
-    "This agent is already connected to this computer. Run hither status to check it.",
+    "This agent is already connected to this machine. To change its access, open Hither.",
   code_already_used:
     "This setup code was just used. Ask the agent for a new setup command.",
   invalid_or_expired_code:

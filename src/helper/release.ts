@@ -76,6 +76,15 @@ function developmentTools(): string {
   );
 }
 
+/** The version of an installed Mac bundle, or null when it has none. */
+export function bundleVersion(bundle: string): string | null {
+  const file = join(bundle, "Contents/Resources/release.json");
+  return existsSync(file)
+    ? (releaseSchema.safeParse(JSON.parse(readFileSync(file, "utf-8"))).data
+        ?.version ?? null)
+    : null;
+}
+
 /** A Hither-owned tool shipped with this release. Nothing installs at run time. */
 export function toolDirectory(name: "agent-desktop" | "chrome-devtools-mcp") {
   return compiled

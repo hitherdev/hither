@@ -3,9 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import { installAppEntry } from "./app-entry";
 import { helperBundleIdentifier } from "./bundle-info";
 import { compiled, currentExecutable, installRoot } from "./release";
 import { stateDir } from "./state";
@@ -65,15 +67,67 @@ function helperCommand(): { executable: string; args: string[] } {
   };
 }
 
+const macServiceFile = () =>
+  join(
+    homedir(),
+    "Library/LaunchAgents",
+    `${serviceIdentifiers().label}.plist`
+  );
+
+/** The Hither.app the Mac service starts now, if it has one. */
+export async function macServiceBundle(): Promise<string | null> {
+  if (platform() !== "darwin" || !existsSync(macServiceFile())) {
+    return null;
+  }
+  const executable = await command("/usr/bin/plutil", [
+    "-extract",
+    "ProgramArguments.0",
+    "raw",
+    "-o",
+    "-",
+    macServiceFile(),
+  ]).catch(() => "");
+  const end = executable.indexOf(".app/Contents/");
+  return end === -1 ? null : executable.slice(0, end + ".app".length);
+}
+
+/** Ends an updater left from an earlier swap, which would restore its backup. */
+export async function stopMacUpdater(): Promise<void> {
+  await command("launchctl", [
+    "bootout",
+    `gui/${process.getuid!()}/dev.hither.updater${serviceIdentifiers().suffix}`,
+  ]).catch(() => {
+    /* No updater is loaded. */
+  });
+}
+
+// launchd refuses a label while its previous process is still exiting.
+async function bootstrapMacService(file: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await command("launchctl", [
+        "bootstrap",
+        `gui/${process.getuid!()}`,
+        file,
+      ]);
+      return;
+    } catch (error) {
+      if (attempt === 10) {
+        throw error;
+      }
+      await delay(500);
+    }
+  }
+}
+
 export async function serviceInstall(macExecutable?: string): Promise<void> {
   const helper = helperCommand();
   const { executable } = helper;
   const args = [...helper.args, "run"];
   const { suffix, label, unit } = serviceIdentifiers();
   if (platform() === "darwin") {
-    const directory = join(homedir(), "Library/LaunchAgents");
-    await mkdir(directory, { recursive: true });
-    const file = join(directory, `${label}.plist`);
+    const file = macServiceFile();
+    await mkdir(dirname(file), { recursive: true });
     const xml = `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>${label}</string><key>AssociatedBundleIdentifiers</key><array><string>${helperBundleIdentifier}</string></array><key>EnvironmentVariables</key><dict><key>HITHER_SERVICE_MANAGED</key><string>1</string><key>HITHER_STATE_DIR</key><string>${xmlEscape(stateDir)}</string></dict><key>ProgramArguments</key><array><string>${xmlEscape(macExecutable ?? executable)}</string><string>${args.map((arg) => xmlEscape(arg)).join("</string><string>")}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>StandardOutPath</key><string>${xmlEscape(join(stateDir, "daemon.log"))}</string><key>StandardErrorPath</key><string>${xmlEscape(join(stateDir, "daemon-error.log"))}</string></dict></plist>`;
     if (existsSync(file)) {
       try {
@@ -87,7 +141,7 @@ export async function serviceInstall(macExecutable?: string): Promise<void> {
       }
     }
     await writeFile(file, xml);
-    await command("launchctl", ["bootstrap", `gui/${process.getuid!()}`, file]);
+    await bootstrapMacService(file);
   } else if (platform() === "linux") {
     const directory = join(homedir(), ".config/systemd/user");
     await mkdir(directory, { recursive: true });
@@ -112,6 +166,10 @@ export async function serviceInstall(macExecutable?: string): Promise<void> {
     await installWindowsService(executable, args, suffix);
   } else {
     throw new Error("service_install_unsupported_platform");
+  }
+  // One app entry per person: a separate state directory never takes it over.
+  if (!suffix) {
+    await installAppEntry();
   }
 }
 

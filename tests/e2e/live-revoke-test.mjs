@@ -108,7 +108,7 @@ console.log("[]");
   });
   const { code, setupCode } = await pairing(fresh);
   if (mode === "link") {
-    await run(["deep-link", `hither://connect?code=${setupCode}`], service);
+    await run(["open", `hither://connect?code=${setupCode}`], service);
   } else {
     await run(["pair", code], helper, true);
   }

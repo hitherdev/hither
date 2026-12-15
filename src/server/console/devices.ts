@@ -100,7 +100,6 @@ export async function startEnrollment(
     id,
     code,
     expiresAt,
-    existingCommand: `hither enroll ${code}`,
     ...setupCommands(origin, code, true),
   });
 }
