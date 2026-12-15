@@ -31,7 +31,7 @@ export async function oauthPage(
     );
   }
   if (result.status >= 300 && result.status < 400) {
-    return result;
+    return await oauthRedirectPage(request, result);
   }
   if (!result.ok) {
     return await oauthErrorPage(result);
@@ -44,9 +44,35 @@ export async function oauthPage(
     title: `Connect ${consentLabel(data.clientName)}`,
     content: <OAuthConsentPage data={data} />,
     headers: result.headers,
-    callback: data.redirectUri,
     turnstile: data.account === null && data.turnstileSiteKey !== null,
     script: consentArmScript,
+  });
+}
+async function oauthRedirectPage(request: Request, result: Response) {
+  if (request.method !== "POST" || result.status !== 303) {
+    return result;
+  }
+  // Chromium checks the whole form redirect chain against form-action.
+  // Finish the POST here before navigating to a callback that may itself
+  // redirect to another origin (for example Gemini's Google callback).
+  const callback = result.headers.get("Location")!;
+  const headers = new Headers(result.headers);
+  headers.delete("Location");
+  return await privatePage({
+    title: "Returning to your app",
+    headers,
+    content: (
+      <SetupMessage
+        title="Returning to your app"
+        detail="Your answer was recorded. Continue below if you aren’t redirected automatically."
+      >
+        <a id="oauth-return" className={proseLink} href={callback}>
+          Continue to your app
+        </a>
+      </SetupMessage>
+    ),
+    script:
+      'window.location.replace(document.getElementById("oauth-return").href);',
   });
 }
 async function oauthAccount(request: Request, env: Env) {
