@@ -41,13 +41,29 @@ jobs:
       - name: Require the release key
         shell: bash
         run: test -n "$HITHER_RELEASE_PUBLIC_KEY" || { echo "::error::Set the HITHER_RELEASE_PUBLIC_KEY variable"; exit 1; }
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the native UI
+      # Compiling the window takes 5 to 14 minutes and its source rarely changes.
+      # A run reads caches from its own ref and from main, so release from main.
+      - id: ui
+        uses: actions/cache@v6
+        with:
+          path: |
+            native/ui/target/release/hither-ui
+            native/ui/target/release/hither-ui.exe
+          key: hither-ui-${{ matrix.target }}-${{ hashFiles('native/ui/Cargo.*', 'native/ui/src/**', 'native/ui/icons/**') }}
+      - if: steps.ui.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.ui.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/ui
+      - if: steps.ui.outputs.cache-hit != 'true'
+        name: Build the native UI
         shell: bash
         working-directory: native/ui
-        run: |
-          cargo build --release --locked
-          ./target/release/hither-ui --version
+        run: cargo build --release --locked
+      - name: Check the native UI starts
+        shell: bash
+        run: native/ui/target/release/hither-ui --version
       - name: Build and smoke AppKit launcher
         if: runner.os == 'macOS'
         run: |
