@@ -5,18 +5,20 @@ description: Run your tools on another machine through Hither, such as a laptop,
 
 # Hither
 
-Hither lets you work on another machine (laptop, desktop, CI runner or server). You call tools as usual and they run there, as that machine's user. Your client's own tools, such as `Bash`, still act where you run.
+Hither runs your tools on another machine (laptop, desktop, CI runner or server) as its user. Your client's own tools, such as `Bash`, still act locally.
 
 ## Privacy
 
-Hither can't see your prompts or conversation. It relays each call, so the service can read the call and its result in transit. Analytics track only which tool ran, never commands, file names, arguments or contents. Queued work and file transfers are stored encrypted and deleted once done. Because we don't log your work, describe what you were trying to do when you [report a bug or feedback](references/skill-feedback.md). [Full privacy details](references/security.md#privacy).
+Hither can't see your conversation, but relays calls in transit. Analytics record tool name, outcome, duration and error code, never commands, paths, arguments or contents. Queued work and transfers expire automatically. Describe your task when you [report a bug](references/skill-feedback.md). [Privacy details](references/security.md#privacy).
 
 ## Connect a machine
 
-1. If you have no Hither tools, the person adds `https://hither.dev/mcp` to their app ([apps](references/apps.md)) and signs in, or chooses **Continue without an account**.
-2. Call `devices` with `{"action": "connect"}`. Give the person `setupUrl` to open on the machine you'll use. They run the command it shows and approve there. If they're on another device, `devices` `email` sends them the link.
-3. Check `devices` `status` with `connectionId`, or wait for the person to tell you it's connected. You're ready at `status: "active"` and `online: true`. `ended` gives an `endedReason`; the link expires after 10 minutes.
-4. With Terminal, run `uname -a` (`ver` on Windows) to confirm you're on the right machine.
+1. If you have no Hither tools:
+   - With shell or MCP config access: add `https://hither.dev/mcp` yourself using [apps](references/apps.md), then ask the person to sign in (or choose **Continue without an account**) and reload if needed.
+   - Without self-install access: send the person to `https://hither.dev` to pick their app under **Connect an AI**, sign in (or choose **Continue without an account**), and come back. Don't send them this skill file or manual setup steps.
+2. Call `devices` with `{"action": "connect"}` and give the person `setupUrl` to open on the machine and approve in Hither (or in a terminal over SSH). Use `devices` `email` if they're on another device.
+3. Check `devices` `status` with `connectionId`, or wait for them (`status: "active"`, `online: true`). `ended` gives `endedReason`; the link expires in 10 minutes.
+4. With Terminal, run `uname -a` (`ver` on Windows) to confirm the machine.
 
 Each machine needs its own approval.
 

@@ -112,7 +112,10 @@ export function GuidePane({ navigate }: { navigate: (pane: Pane) => void }) {
                   ),
                 })}
               >
-                {resolveDoc(agentGuides[guide].body, origin)}
+                {resolveDoc(agentGuides[guide].body, origin).replace(
+                  /^> Index of all guides:.*\n+/,
+                  ""
+                )}
               </Markdown>
               <a
                 className={textLink}
@@ -140,14 +143,30 @@ function guideMarkdown({ link }: { link: Components["a"] }): Components {
         {children}
       </h1>
     ),
-    h2: ({ children }) => (
-      <h2 className="mt-7 mb-3 font-sans text-[1rem] leading-[1.4] font-semibold">
-        {typeof children === "string" ? guideHeading(children).label : children}
-      </h2>
-    ),
-    h3: ({ children }) => (
-      <h3 className="mb-2 text-[0.875rem] font-semibold">{children}</h3>
-    ),
+    h2: ({ children }) => {
+      const text = typeof children === "string" ? children : "";
+      const heading = guideHeading(text);
+      return (
+        <h2
+          id={heading.id || undefined}
+          className="mt-7 mb-3 font-sans text-[1rem] leading-[1.4] font-semibold"
+        >
+          {typeof children === "string" ? heading.label : children}
+        </h2>
+      );
+    },
+    h3: ({ children }) => {
+      const text = typeof children === "string" ? children : "";
+      const heading = guideHeading(text);
+      return (
+        <h3
+          id={heading.id || undefined}
+          className="mb-2 text-[0.875rem] font-semibold"
+        >
+          {typeof children === "string" ? heading.label : children}
+        </h3>
+      );
+    },
     p: ({ children }) => (
       <p className="text-muted-foreground mb-4 max-w-[76ch] text-[0.8125rem] leading-[1.7]">
         {children}
@@ -168,6 +187,14 @@ function guideMarkdown({ link }: { link: Components["a"] }): Components {
   };
 }
 
+function dashboardPane(href?: string): Pane | null {
+  const pane = href?.match(/\/dashboard\?pane=(devices|agents|helper)/)?.[1];
+  if (pane) {
+    return pane as Pane;
+  }
+  return href?.endsWith("/dashboard") ? "home" : null;
+}
+
 function GuideLink({
   href,
   change,
@@ -179,18 +206,25 @@ function GuideLink({
   navigate: (pane: Pane) => void;
   children: React.ReactNode;
 }) {
-  const pane = href?.match(/\/dashboard\?pane=(devices|agents|helper)/)?.[1];
+  const pane = dashboardPane(href);
   if (pane) {
     return (
       <button
         type="button"
         className={textLink}
         onClick={() => {
-          navigate(pane as Pane);
+          navigate(pane);
         }}
       >
         {children}
       </button>
+    );
+  }
+  if (href?.startsWith("#")) {
+    return (
+      <a className={textLink} href={href}>
+        {children}
+      </a>
     );
   }
   const match = href?.match(/(?:^|\/)([a-z-]+)\.md(?:#[a-z0-9-]+)?$/)?.[1];

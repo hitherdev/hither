@@ -7,20 +7,20 @@ For agents with an active connection. `tools/list` has every input. This page co
 ## Files
 
 - `files_read` `read` returns a whole text file up to 1 MB. Page larger ones with `offset` and `limit`, or `tail: true`.
-- Images up to 1 MB come back as images, and PDFs up to 4 MB as a document plus its text. Excel, Word and PowerPoint files up to 20 MB come back as text, which isn't the file. To change one, read it with `encoding: "base64"` and write base64 back, or use a script in `terminal`.
+- Images up to 1 MB come back as images, and PDFs up to 4 MB as a document plus its text. Excel, Word and PowerPoint files (`.xlsx`, `.docx`, `.pptx`) up to 20 MB come back as text, which isn't the file. To change one up to 1 MB, read it with `encoding: "base64"` and write base64 back; for larger files, use [transfer](#transfer-files) or a script in `terminal`.
 - Other binary files return `binary: true` and no text. `encoding: "base64"` gets the exact bytes up to 1 MB. Anything larger goes through [transfer](#transfer-files).
-- `files_write` `write` replaces the whole file. `edit` applies its replacements in order and writes nothing if one fails. Pass `expectedMtime` to refuse if someone changed the file since you read it.
+- `files_write` `write` replaces the whole file. `edit` applies its replacements in order and writes nothing if one fails; pass `expectedMtime` (from `files_read` `stat` or a prior `edit`) on `edit` to refuse if someone changed the file.
 - Write a file back only after a read whose `status` is `complete`. Writing back a partial read deletes the rest.
 - `list` with `glob` (`*.py`, `src/*.ts`, `**/*.pdf`) returns only entries whose path relative to `path` matches. It searches as deep as the pattern reaches (up to 20 levels for `**`); pages and `limit` count matches only.
 
 `list` and `search` results carry `status`:
 
-| `status`    | Do                                             |
-| ----------- | ---------------------------------------------- |
-| `complete`  | Done. An empty result means nothing matched.   |
-| `partial`   | Call again with `cursor`.                      |
-| `truncated` | Raise `limit` or `maxBytes`, or narrow `path`. |
-| `timed_out` | Call again with `cursor`, or narrow `path`.    |
+| `status` | Do |
+| --- | --- |
+| `complete` | Done. An empty result means nothing matched. |
+| `partial` | Call again with `cursor` if present. A finished walk with `skipped` entries also returns `partial` without a `cursor`. |
+| `truncated` | Call again with `cursor`, or narrow `path`. |
+| `timed_out` | Call again with `cursor`, or narrow `path`. |
 
 `skipped` names files that couldn't be read. Keep it across pages and report it.
 
@@ -33,7 +33,7 @@ For agents with an active connection. `tools/list` has every input. This page co
 
 Sessions are pipes, not a terminal, so start REPLs in interactive mode (`node -i`, `python3 -i`). A background job (`cmd &`) dies when its shell exits, so end the command with `wait`. A finished session stays readable for 5 minutes. For a long command you won't watch, use `jobs` `queue` instead; its result stays 24 hours. Each connection runs up to 8 sessions.
 
-A sandbox refusal sets `sandbox.blocked: true`, and `stderr` says what was blocked. Tell the person and drop that approach. `helper_upgrade_required` means the helper is out of date; it updates itself when idle, or the person runs setup again.
+When `exec` finishes after a sandbox refusal, it sets `sandbox.blocked: true` and appends what was blocked to `stderr` (slow commands polled via `write` report failures in `stderr` and exit status). Tell the person and drop that approach. `helper_upgrade_required` means the helper is out of date; it updates itself when idle, or the person runs setup again.
 
 ## Transfer files
 
@@ -67,7 +67,7 @@ The common steps have their own actions:
 
 For anything else, use `call`: `name: "tools/list"` lists the browser's tools, `name: "tools/describe"` with `arguments: {"name": "<tool>"}` gives one tool's full input, and a tool's `name` with `arguments` calls it. These actions are MCP only; REST has `browser.call`.
 
-Leave out `profile` to use the browser the person chose: their copy of sign-ins, or a blank browser. The browser is a visible window the person can watch. One agent uses a profile at a time; call `release` when you finish. If a site needs a sign-in the browser lacks, ask the person to choose **Pause AI & take over** (or **Sign-ins** → **Sign in yourself** when idle) in Hither, sign in, then **Return control** ([browser sign-ins](browser-sessions.md#watch-take-over-and-hand-back)). The first browser call on a machine may download Chromium and return a `jobId`; call `jobs` `wait` with it.
+Leave out `profile` to use the browser the person chose: their copy of sign-ins, or a blank browser. Call `profiles` to list any extra imported copies. The browser is a visible window the person can watch. One agent uses a profile at a time; call `release` when you finish. If a site needs a sign-in the browser lacks, ask the person to choose **Pause AI & take over** (or **Sign-ins** → **Sign in yourself** when idle) in Hither, sign in, then **Return control** ([browser sign-ins](browser-sessions.md#watch-take-over-and-hand-back)). The first browser call on a machine may download Chromium and return a `jobId`; call `jobs` `wait` with it.
 
 ## Use the desktop (beta)
 
@@ -86,7 +86,7 @@ One agent controls the desktop at a time, and the machine shows who with a Stop 
 
 ## Use the machine's MCP servers
 
-`local_mcp` `servers` lists the MCP servers set up on the machine for Claude, Codex, Cursor or Windsurf. Then `tools` with `server`, and `call` with `server`, `tool` and `arguments`. A server ID you already know works directly, without listing first. You need `mcp` in your permissions; ask for it in `devices` `connect`.
+`local_mcp` `servers` lists the MCP servers set up on the machine for Claude Code, Claude, Codex, Cursor or Windsurf. Then `tools` with `server`, and `call` with `server`, `tool` and `arguments`. A server ID you already know works directly, without listing first. You need `mcp` in your permissions; ask for it in `devices` `connect`.
 
 Only the person at the machine decides which servers you can use, in the Hither window or with `hither mcp`. Servers switched off in their own app are left out. A company endpoint outside the machine, such as `https://mcp.example.internal`, stays unavailable until the person allows it there.
 
@@ -124,6 +124,7 @@ A queued command runs until it finishes. The deadline only limits how long it wa
 | `state` | Do |
 | --- | --- |
 | `finished` | Use `reply`. |
+| `received` | The helper accepted it. Resolve again later. |
 | `running` | Resolve again later. |
 | `refused_expired` | It never started. Send it again if still needed. |
 | `unknown` | Check `jobs` `history` and what the call would have changed, then tell the person what you couldn't confirm. |

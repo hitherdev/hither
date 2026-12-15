@@ -8,7 +8,7 @@ export const siteName = "Hither";
 export const siteTitle =
   "Hither · Your devices here, for your AI agents everywhere";
 export const siteDescription =
-  "Connect a Mac, Linux box, or private devbox once, and let Claude, ChatGPT, Codex, or any MCP agent safely reach your files, terminal, browser, desktop, and local MCPs. You approve every device locally.";
+  "Connect a Mac, Windows, or Linux machine once, and let Claude, ChatGPT, Codex, or any MCP agent safely reach your files, terminal, browser, desktop, and local MCPs. You approve every machine locally.";
 
 /** The deployment's public origin, so canonical URLs follow the host. */
 export const siteOrigin = createIsomorphicFn()

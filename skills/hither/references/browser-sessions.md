@@ -9,17 +9,17 @@ The agent never uses your everyday browser. It gets a separate Chromium browser 
 ## Copy your sign-ins
 
 1. Open Hither from the menu bar or system tray, or run `hither open`, and choose **Browser**. The first line shows what agents use now: your copy and when you made it, or a blank browser.
-2. Under **Sign-ins**, pick a browser profile, such as **Chrome · Work**.
-3. Read the confirmation. It names the profile you're copying from and any copy it replaces. Choose **Allow**. The source browser can stay open. If Windows cannot read its files while open, quit it and choose **Retry**.
+2. Under **Copy sign-ins, history and bookmarks from**, pick a browser profile, such as **Chrome · Work**.
+3. Read the confirmation. It names the profile you're copying from and any copy it replaces. Choose **Allow** (on Windows, **Yes**). The source browser can stay open. If Windows cannot read its files while open, quit it and choose **Retry**.
 4. A notice reports how many cookies, history entries and bookmarks were copied. Agents with Browser permission on this machine now use this copy.
 
-You keep one copy. **Update sign-ins from the same browser** copies again from the same profile, for example after you sign in to a new site. Copying from a different profile replaces the copy. **Use the default browser profile instead** switches to Hither’s original browser and keeps the copy. Choose **Use copy of …** to switch back. **Delete copy and its sign-ins** deletes it, and agents go back to a blank browser. If the copy agents use goes missing, their calls fail until you choose again; Hither never switches them to another profile. Signing out in your own browser doesn't sign the copy out, so remove or refresh the copy, or end the session from the site's settings.
+You keep one copy. **Update sign-ins from the same browser** copies again from the same profile, for example after you sign in to a new site. Copying from a different profile replaces the copy. **Use the default browser profile instead** switches to Hither’s original browser and keeps the copy. Choose **Use copy of …** to switch back. **Delete copy and its sign-ins…** deletes it, and agents go back to a blank browser. If the copy agents use goes missing, their calls fail until you choose again; Hither never switches them to another profile. Signing out in your own browser doesn't sign the copy out, so remove or refresh the copy, or end the session from the site's settings.
 
 The copy stays in the helper's private `~/.hither/browser-profiles/` folder and never reaches the Hither service. The notice reports counts, never values. A copy grants no Browser permission by itself.
 
 ## Watch, take over and hand back
 
-The agent browser is a separate window named **Hither agent browser**. **Open browser** in the window or **Open agent browser** in the tray shows it without interrupting the agent. To sign in to a site or finish something yourself, choose **Pause AI & take over** (or **Sign-ins** → **Sign in yourself** when idle): the helper refuses calls on that profile until you hand it back. This pauses browser automation only. If an app also controls your screen, choose **Stop** to end screen control. Choose **Return control** when you finish. The agent then takes a fresh snapshot, because pages may have changed. A take over lasts through a helper restart until you return control.
+The agent browser is a separate window named **Hither agent browser**. **Open browser** in the window or **Open agent browser** in the tray shows it without interrupting the agent. To sign in to a site or finish something yourself, choose **Pause AI & take over** (or **Sign-ins** → **Sign in yourself** when idle): the helper refuses calls on that profile until you hand it back. This pauses browser automation only. If an app also controls your screen, choose **Stop** to end screen control. Choose **Return control** in the window (or **Return agent browser** in the tray) when you finish. The agent then takes a fresh snapshot, because pages may have changed. A take over lasts through a helper restart until you return control.
 
 One agent uses a profile at a time. Another agent gets a busy error until the first one releases it, has been idle for two minutes, or loses access. Revoking an agent releases the browser immediately.
 
@@ -31,7 +31,7 @@ Keep Hither running when using these local commands. `hither browser list` shows
 
 ## Which browsers work
 
-You can copy from Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Arc, Dia, Helium, Firefox, Zen, LibreWolf or Safari, including Firefox Snap and Flatpak on Linux. Only profiles with cookies appear.
+You can copy from Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Arc, Dia, Helium, Firefox, Zen, LibreWolf or Safari, including Firefox Snap and Flatpak on Linux. Only profiles with cookies appear (on macOS, Safari is always listed so you can grant Full Disk Access if needed).
 
 - macOS: Chromium-family browsers may ask to unlock their Keychain item. Choose **Allow**, not **Always Allow**. Safari needs Full Disk Access for the Hither app; grant it, retry, then remove it if you like.
 - Linux: Newer Chromium cookies need `secret-tool` and an unlocked keyring, or they are skipped. On headless Linux servers with no display, the agent's browser runs headless automatically.

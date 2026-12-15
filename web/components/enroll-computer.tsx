@@ -142,8 +142,8 @@ function EnrollmentSteps({
         </AlertDescription>
       </Alert>
       <p className="text-muted-foreground my-3 max-w-[76ch] text-[0.75rem] leading-[1.6]">
-        This lets your account manage access. Choose each new agent's
-        permissions in the dashboard.
+        This lets your account connect agents within the limits you approve on
+        the machine. You can lower permissions anytime in the dashboard.
       </p>
     </div>
   );

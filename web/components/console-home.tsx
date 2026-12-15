@@ -85,7 +85,14 @@ export function ConsoleHome({
           <HomeCard title="Agents" openAll={() => changePane("agents")}>
             {agents.length === 0 ? (
               <p className="text-muted-foreground mx-5 mt-1 mb-3.5 max-w-[76ch] text-[0.8125rem]">
-                No agents yet. Connect one from your AI app's MCP settings.
+                No agents yet.{" "}
+                <a
+                  className="text-primary underline underline-offset-3"
+                  href="/"
+                >
+                  Connect an AI
+                </a>
+                .
               </p>
             ) : (
               <ul className="divide-y">

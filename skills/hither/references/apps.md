@@ -2,9 +2,11 @@
 
 # Add Hither to your AI app
 
-For people adding Hither to an AI app, and coding agents that can run the setup themselves.
+For AI agents setting up Hither themselves, and people adding Hither to an AI app.
 
-Open [Connect your AI]({{origin}}/connect-ai) for your app's one-click install action and a copyable MCP link. Add `{{origin}}/mcp` as a remote MCP server over Streamable HTTP, and the app handles sign-in with OAuth. No token goes in the config. When the sign-in page opens, sign in to keep access, or choose **Continue without an account** for 24 hours per machine. Then ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
+In chat apps and editors, pick your app under **Connect an AI** on [the home page]({{origin}}) (or open [all apps]({{origin}}/connect-ai)) for one-click setup. Coding agents with shell or config access should add `{{origin}}/mcp` themselves using the section for their app below, then ask the person to sign in (or choose **Continue without an account**). If an agent cannot install MCP itself, send the person to `{{origin}}` instead of walking them through manual setup.
+
+Hither uses Streamable HTTP with OAuth discovery; no token goes in the config. After sign-in, ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
 
 | App | Kind | Add it with | Sign in with |
 | --- | --- | --- | --- |
@@ -14,6 +16,7 @@ Open [Connect your AI]({{origin}}/connect-ai) for your app's one-click install a
 | [Poke](#poke) | Chat | Prefilled integration | The app |
 | [Grok Bot](#grok-bot) | Chat | Setup message or custom connector settings | The app |
 | [Muse](#muse) | Chat | Setup message | The app, if offered |
+| [Instinct](#instinct) | Chat | Connector settings | The app |
 | [Grok](#grok) | Chat | Custom connector settings | The app |
 | [Claude Code](#claude-code) | Coding agent | `claude mcp add` or plugin | `/mcp` or `claude mcp login` |
 | [Codex](#codex) | Coding agent | `codex mcp add` or plugin | Started by `add`, or `codex mcp login` |
@@ -32,9 +35,9 @@ In a chat app:
 
 > Use Hither to connect my machine. Give me the approval link and wait until it is online before working on it.
 
-In a coding agent, which can run most of the setup itself:
+In a coding agent, which can run the setup itself:
 
-> Set up Hither for this agent using {{origin}}/skill.md. Run the setup steps you can perform yourself. Ask me to sign in when needed and give me the connection approval link. Wait for my machine to be online before working on it.
+> Set up Hither for this agent using {{origin}}/skill.md. Install the MCP server yourself, ask me to sign in when needed, and give me the approval link for my machine. Wait for it to be online before working on it.
 
 ## Claude
 
@@ -56,6 +59,10 @@ Open [Grok Bot setup]({{origin}}/connect-ai?app=Grok%20Bot) to copy the setup me
 
 Open [Muse setup]({{origin}}/connect-ai?app=Muse), then paste the copied message into Muse and follow the sign-in steps.
 
+## Instinct
+
+Open [Instinct setup]({{origin}}/connect-ai?app=Instinct) to copy the MCP link and open Instinct. If your account has MCP connections under Settings, add `{{origin}}/mcp` and choose OAuth.
+
 ## Grok
 
 Open [Grok Connectors](https://grok.com/connectors), choose **New Connector**, then **Custom**. Paste `{{origin}}/mcp` and sign in. If your account lacks that control, use Claude or ChatGPT. [Source](https://docs.x.ai/grok/connectors/custom-mcp-tunneling).
@@ -74,7 +81,7 @@ Open `/mcp` (or run `claude mcp login hither` in an interactive terminal) and si
 codex mcp add hither --url {{origin}}/mcp
 ```
 
-`codex mcp add` starts OAuth sign-in right away. Or install the plugin and sign in separately: `codex plugin marketplace add hitherdev/hither`, `codex plugin add hither@hither`, then `codex mcp login hither`. [Source](https://learn.chatgpt.com/docs/extend/mcp).
+`codex mcp add` starts OAuth sign-in right away. Or install the plugin: `codex plugin marketplace add hitherdev/hither`, `codex plugin add hither@hither`, then sign in (run `codex mcp login hither` if Codex doesn't prompt during install). [Source](https://learn.chatgpt.com/docs/extend/mcp).
 
 ## Gemini
 

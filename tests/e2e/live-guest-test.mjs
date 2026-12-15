@@ -180,8 +180,9 @@ try {
       "forwarded host cannot change installer origin"
     );
   }
+  assert.equal(view.setupCode, `C-${view.code}`);
   const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-  const command = [helperExecutable, "pair", view.code]
+  const command = [helperExecutable, "pair", view.setupCode]
     .map(shellQuote)
     .join(" ");
   const pairing = spawn("script", ["-q", "-e", "-c", command, "/dev/null"], {

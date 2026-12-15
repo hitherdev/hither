@@ -50,6 +50,7 @@ export const appCatalog: CatalogApp[] = [
   { app: "Gemini", icon: { src: gemini } },
   { app: "Poke", icon: { src: poke, rounded: true } },
   { app: "Grok", icon: { src: grok, mono: true } },
+  { app: "Grok Bot", icon: { src: grokBot, rounded: true } },
   { app: "Instinct", icon: { src: instinct, rounded: true } },
   { app: "Claude Code", icon: { src: claudeCode, mono: true } },
   { app: "Codex", icon: { src: codex, mono: true } },
@@ -169,13 +170,8 @@ export function ConnectAiMenu({
   const url = `${origin}/mcp`;
   const apps = mcpApps(origin);
   const handoff = (app: AppName) => appHandoff(app, apps[app], url, "landing");
-  const copyKind = (app: AppName): string => {
-    const setup = apps[app];
-    if (setup.plugin || setup.command) {
-      return "Copy cmd";
-    }
-    return "Copy prompt";
-  };
+  const copyKind = (app: AppName): string =>
+    apps[app].plugin ? "Copy cmd" : "Copy prompt";
   const close = () => {
     onOpenChange(false);
   };
