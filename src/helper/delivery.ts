@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { operations } from "../shared/operations";
+import { isJournaledCall } from "../shared/operations";
 import type { HelperCall, OperationReply } from "../shared/protocol";
 import { beginWork } from "./activity";
 import { checkApproval } from "./approvals";
@@ -83,33 +83,12 @@ export async function deliver(
     };
   }
 }
-/**
- * Calls that may change something get a receipt before they run, so resolve
- * can report their outcome. Checks that change nothing skip it: resolving one
- * reports `unknown`, and running it again is harmless.
- */
-function needsReceipt(call: HelperCall): boolean {
-  const definition = Object.entries(operations).find(
-    ([name]) => name === call.operation
-  )?.[1];
-  if (!definition || definition.readOnly) {
-    return false;
-  }
-  // An upload's destination check, before any bytes are sent.
-  if (call.operation === "bulk.upload" && call.args.transferId === undefined) {
-    return false;
-  }
-  return !(
-    call.operation === "browser.call" && call.args.name === "profiles/list"
-  );
-}
-
 async function execute(
   call: HelperCall,
   config: Config
 ): Promise<OperationReply> {
   const refused = { id: call.id, ok: false, error: "deadline_expired" };
-  const journaled = needsReceipt(call);
+  const journaled = isJournaledCall(call.operation, call.args);
   // Mutating calls record the refusal so resolve can report it.
   const admitted = journaled
     ? (await journal.receive(call)) === "running"

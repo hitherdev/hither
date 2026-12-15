@@ -74,7 +74,7 @@ export function recordOperation(
 ): void {
   // Local and test Workers run without the binding.
   const dataset = env.ANALYTICS as AnalyticsEngineDataset | undefined;
-  if (!dataset || skipped(record)) {
+  if (!dataset) {
     return;
   }
   const operation = operationName.safeParse(record.operation).success
@@ -98,15 +98,6 @@ export function recordOperation(
         doubles: [Math.max(0, record.durationMs)],
       });
     })()
-  );
-}
-
-/** Direct `files.read` on a folder is retried as `files.list`; queued jobs fail directly. */
-function skipped(record: OperationRecord) {
-  return (
-    record.recordType === "direct_call" &&
-    record.operation === "files.read" &&
-    record.error === "regular_file_required"
   );
 }
 

@@ -11,6 +11,7 @@ For agents with an active connection. `tools/list` has every input. This page co
 - Other binary files return `binary: true` and no text. `encoding: "base64"` gets the exact bytes up to 1 MB. Anything larger goes through [transfer](#transfer-files).
 - `files_write` `write` replaces the whole file. `edit` applies its replacements in order and writes nothing if one fails. Pass `expectedMtime` to refuse if someone changed the file since you read it.
 - Write a file back only after a read whose `status` is `complete`. Writing back a partial read deletes the rest.
+- `read` on a folder returns its `entries`, one page at a time like `list`.
 - `list` with `glob` (`*.py`, `src/*.ts`, `**/*.pdf`) returns only entries whose path relative to `path` matches. It searches as deep as the pattern reaches (up to 20 levels for `**`); pages and `limit` count matches only.
 
 `list` and `search` results carry `status`:
@@ -27,9 +28,10 @@ For agents with an active connection. `tools/list` has every input. This page co
 ## Run a command
 
 1. `terminal` `exec` with `command`. A quick command returns `exitCode`, `stdout` and `stderr`.
-2. A slow one returns `status: "running"` and a `sessionId`. Call `terminal` `write` with that `sessionId` and empty `input` until `status` is `completed`, or `killed` if it was stopped or ended by a signal. The `sessionId` names its machine, so `write` and `kill` need no `deviceId`.
-3. To type into it, `write` with `input` ending in a newline. `waitingForInput: true` means it's showing a prompt.
-4. `terminal` `kill` stops it.
+2. A slow one returns `status: "running"` and a `sessionId`. Call `terminal` `read` with that `sessionId` and the last `cursor` until `status` is `completed`, or `killed` if it was stopped or ended by a signal. `read` returns buffered output at once and otherwise waits up to `waitMs` (default 15 s) for output, a prompt or exit, so call it again right away. The `sessionId` names its machine, so `read`, `write` and `kill` need no `deviceId`.
+3. `more: true` means output past this page is already buffered: `read` from `cursor` until `more` is `false`, even after `status` is `completed`. `bytesDropped` counts output the machine discarded; it keeps the newest 1 MB.
+4. To type into it, `write` with `input` exactly as typed, ending in a newline to submit. `waitingForInput: true` means it's showing a prompt.
+5. `terminal` `kill` stops it.
 
 Sessions are pipes, not a terminal, so start REPLs in interactive mode (`node -i`, `python3 -i`). A background job (`cmd &`) dies when its shell exits, so end the command with `wait`. A finished session stays readable for 5 minutes. For a long command you won't watch, use `jobs` `queue` instead; its result stays 24 hours. Each connection runs up to 8 sessions.
 
@@ -119,7 +121,9 @@ A queued command runs until it finishes. The deadline only limits how long it wa
 
 ## Resolve an uncertain outcome
 
-`jobs` `resolve` with `deviceId` and `requestId`. It never runs anything.
+For a change, call `jobs` `resolve` with `deviceId` and `requestId`. It never runs anything.
+
+The helper keeps no recovery copy for read-only calls such as file reads, browser snapshots and desktop screenshots returned directly. A screenshot saved to a file counts as a change. If the result of a read is lost, follow its `next` hint and tell the person what you couldn’t confirm.
 
 | `state` | Do |
 | --- | --- |

@@ -89,6 +89,17 @@ const filterJsonSchema = {
   additionalProperties: false,
 } as const;
 
+const textField = { type: "string" } as const;
+const nullableText = { type: ["string", "null"] } as const;
+
+/** Describe the data clients receive without loading any event history. */
+function payloadSchema(
+  fields: Record<string, typeof textField | typeof nullableText>
+) {
+  const properties = { deviceId: nullableText, status: textField, ...fields };
+  return { type: "object", properties, required: Object.keys(properties) };
+}
+
 export function eventDescriptors(delivery: readonly ("poll" | "webhook")[]) {
   return [
     {
@@ -98,6 +109,11 @@ export function eventDescriptors(delivery: readonly ("poll" | "webhook")[]) {
         "Fires when a queued or adopted background job finishes, fails, cancels, expires, or becomes outcome_unknown.",
       delivery: [...delivery],
       inputSchema: filterJsonSchema,
+      payloadSchema: payloadSchema({
+        jobId: textField,
+        operation: textField,
+        errorCode: nullableText,
+      }),
     },
     {
       name: "transfer.settled" as const,
@@ -106,6 +122,11 @@ export function eventDescriptors(delivery: readonly ("poll" | "webhook")[]) {
         "Fires when an export becomes ready to download or a transfer completes, fails, cancels, or expires before ready.",
       delivery: [...delivery],
       inputSchema: filterJsonSchema,
+      payloadSchema: payloadSchema({
+        transferHandle: textField,
+        direction: textField,
+        errorCode: nullableText,
+      }),
     },
     {
       name: "connection.changed" as const,
@@ -114,6 +135,10 @@ export function eventDescriptors(delivery: readonly ("poll" | "webhook")[]) {
         "Fires when a computer connection is approved, extended, or ends.",
       delivery: [...delivery],
       inputSchema: filterJsonSchema,
+      payloadSchema: payloadSchema({
+        connectionId: textField,
+        reason: textField,
+      }),
     },
   ];
 }

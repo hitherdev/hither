@@ -769,6 +769,158 @@ test("offline jobs", async () => {
   const wrapper = accessWrapper(user, connection);
   const mcp = await oauthClient(wrapper);
   const tools = await mcp.listTools();
+  // A machine call checks the token and the current policy together, even
+  // when the agent omits deviceId. Revocation takes effect on the next POST.
+  const prepare = env.DB.prepare.bind(env.DB);
+  const reads = [];
+  env.DB.prepare = (sql) => {
+    if (/^(select|with) /i.test(sql)) {
+      reads.push(sql);
+    }
+    return prepare(sql);
+  };
+  const ruleIds = [randomUUID(), randomUUID()];
+  db.prepare(
+    "INSERT INTO device_accounts(device_id, account_id, permissions) VALUES (?, ?, ?)"
+  ).run(
+    device,
+    `subject-${user}`,
+    JSON.stringify({ ...JSON.parse(fullAccess), write: "off" })
+  );
+  for (const [index, id] of ruleIds.entries()) {
+    db.prepare(
+      "INSERT INTO device_folders(id, device_id, name, path) VALUES (?,?,?,?)"
+    ).run(id, device, "fixture", index === 0 ? "/fixture" : "/fixture/private");
+    db.prepare(
+      "INSERT INTO connection_folders(connection_id,folder_id,mode) VALUES (?,?,?)"
+    ).run(grant, id, index === 0 ? "allow" : "block");
+  }
+  try {
+    for (const args of [{ deviceId: device }, {}]) {
+      reads.length = 0;
+      const reply = await call(mcp, "files_read", {
+        ...args,
+        path: "/fixture",
+      });
+      assert.equal(reply.ok, true);
+      const { policy } = delivered.at(-1);
+      assert.deepEqual(policy.allow, ["/fixture"]);
+      assert.deepEqual(policy.block, ["/fixture/private"]);
+      assert.equal(policy.permissions.write, "off");
+      assert.equal(reads.length, 1, "one primary read for identity and policy");
+    }
+    await assert.rejects(
+      call(mcp, "files_write", {
+        action: "write",
+        path: "/fixture",
+        content: "test",
+      }),
+      /device_operation_not_allowed/
+    );
+    // The same statement carries what the machine approved and shared, so a
+    // grant past either is refused on its next call.
+    const setGrant = (assignment, ...binds) =>
+      runSql(
+        `UPDATE connections SET ${assignment} WHERE id=?`,
+        ...binds,
+        grant
+      )();
+    const readOnce = async () => {
+      reads.length = 0;
+      try {
+        return await call(mcp, "files_read", { path: "/fixture" });
+      } finally {
+        assert.equal(reads.length, 1);
+      }
+    };
+    const { approved_folders: approvedFolders } = db
+      .prepare("SELECT approved_folders FROM connections WHERE id=?")
+      .get(grant);
+    setGrant(
+      "approved_folders=?",
+      JSON.stringify({ allow: [], block: ["/elsewhere"] })
+    );
+    await assert.rejects(readOnce(), /no_computer/);
+    setGrant("approved_folders=?, trust_revision=1", approvedFolders);
+    runSql(
+      "UPDATE device_accounts SET trust_revision=1, shareable_permissions=? WHERE device_id=?",
+      fullAccess,
+      device
+    )();
+    await readOnce();
+    assert.deepEqual(delivered.at(-1).policy.trust, {
+      account: `subject-${user}`,
+      revision: 1,
+    });
+    runSql(
+      "UPDATE device_accounts SET trust_revision=2 WHERE device_id=?",
+      device
+    )();
+    await assert.rejects(readOnce(), /no_computer/);
+    setGrant("trust_revision=NULL");
+    await readOnce();
+    reads.length = 0;
+    await call(mcp, "terminal", {
+      action: "read",
+      sessionId: `${device}.${randomUUID()}`,
+    });
+    assert.equal(reads.length, 1, "a session handle names the machine");
+    const normalExecution = execute;
+    try {
+      execute = async ({ id }) =>
+        JSON.stringify({ id, ok: false, error: "outcome_unknown" });
+      for (const [args, canResolve] of [
+        [{ action: "snapshot" }, false],
+        [
+          {
+            action: "call",
+            name: "take_screenshot",
+            arguments: { filePath: "image.png" },
+          },
+          true,
+        ],
+      ]) {
+        const result = await mcp.callTool({ name: "browser", arguments: args });
+        const error = JSON.parse(result.content[0].text);
+        assert.equal(error.error, "outcome_unknown");
+        assert.equal(error.next.includes('"resolve"'), canResolve);
+      }
+    } finally {
+      execute = normalExecution;
+    }
+    runSql("UPDATE devices SET removed_at=1 WHERE id=?", device)();
+    await assert.rejects(
+      call(mcp, "files_read", { deviceId: device, path: "/fixture" }),
+      /permission_required/
+    );
+    await assert.rejects(
+      call(mcp, "files_read", { path: "/fixture" }),
+      /no_computer/
+    );
+    for (const job of [
+      {
+        action: "queue",
+        tool: "files_read",
+        args: { action: "read", path: "/fixture" },
+      },
+      { action: "resolve", requestId: randomUUID() },
+    ]) {
+      reads.length = 0;
+      await assert.rejects(
+        call(mcp, "jobs", { ...job, deviceId: device }),
+        /permission_required/
+      );
+      assert.equal(reads.length, 1, job.action);
+    }
+  } finally {
+    db.prepare("DELETE FROM connection_folders WHERE connection_id=?").run(
+      grant
+    );
+    db.prepare("DELETE FROM device_folders WHERE device_id=?").run(device);
+    db.prepare("DELETE FROM device_accounts WHERE device_id=?").run(device);
+    runSql("UPDATE devices SET removed_at=NULL WHERE id=?", device)();
+    env.DB.prepare = prepare;
+  }
   const queueArgs = {
     deviceId: device,
     tool: "files_read",

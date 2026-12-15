@@ -3,15 +3,16 @@ import type { ReactNode } from "react";
 
 import type { ConsoleData } from "../lib/console-client";
 import {
-  deviceName,
-  describeOperation,
   grantsForAgent,
   grantsForDevice,
   greeting,
+  groupActivity,
   liveGrants,
   relativeTime,
 } from "../lib/console-view";
 import { Dither } from "./brand";
+import { ActivityLabel } from "./console-activity";
+import type { ActivityFeed } from "./console-activity";
 import {
   AgentAvatar,
   DeviceStatus,
@@ -37,9 +38,10 @@ const cardTitle = "font-serif text-[1.3125rem] leading-[1.35] font-heading";
 
 export function ConsoleHome({
   data,
+  feed,
   firstName,
   changePane,
-}: Navigation & { data: ConsoleData; firstName: string }) {
+}: Navigation & { data: ConsoleData; feed: ActivityFeed; firstName: string }) {
   const now = useNow();
   const agents = data.agents.filter((a) => !a.revoked_at);
   return (
@@ -115,6 +117,7 @@ export function ConsoleHome({
       )}
       <RecentActivity
         data={data}
+        feed={feed}
         now={now}
         openAll={() => changePane("activity")}
       />
@@ -236,14 +239,17 @@ function FirstRun({
 
 function RecentActivity({
   data,
+  feed,
   now,
   openAll,
 }: {
   data: ConsoleData;
+  feed: ActivityFeed;
   now: number;
   openAll: () => void;
 }) {
-  if (data.activity.length === 0) {
+  const rows = groupActivity(feed.entries ?? []).slice(0, 6);
+  if (rows.length === 0) {
     return null;
   }
   return (
@@ -259,20 +265,21 @@ function RecentActivity({
       </header>
       <Card className="gap-0 px-3 py-2 sm:px-5">
         <ol>
-          {data.activity.slice(0, 6).map((op) => {
-            const { area, action } = describeOperation(op.operation);
+          {rows.map((row) => {
+            const entry = row.kind === "single" ? row.entry : row.entries[0]!;
             return (
               <TimelineItem
-                key={op.id}
-                status={op.status}
+                key={row.key}
+                status={entry.status}
                 className="grid-cols-[14px_minmax(0,1fr)_auto]"
               >
-                <span className="block min-w-0 truncate">
-                  <strong>{area}</strong> {action} on{" "}
-                  {deviceName(data, op.device_id)}
-                </span>
+                <ActivityLabel
+                  data={data}
+                  entry={entry}
+                  count={row.kind === "group" ? row.entries.length : undefined}
+                />
                 <small className="text-muted-foreground text-[0.75rem] whitespace-nowrap">
-                  {relativeTime(Date.parse(op.started_at), now)}
+                  {relativeTime(Date.parse(entry.started_at), now)}
                 </small>
               </TimelineItem>
             );

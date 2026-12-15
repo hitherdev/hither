@@ -316,6 +316,49 @@ test("file query", async () => {
       {}
     );
     assert.equal(denied.error, "folder_access_denied");
+    const deniedRead = await operate(
+      {
+        id: "denied-read",
+        operation: "files.read",
+        args: { path: empty },
+        policy,
+      },
+      {}
+    );
+    assert.equal(
+      deniedRead.error,
+      "folder_access_denied",
+      "reading a folder keeps the folder rules"
+    );
+    const folderRead = await call("files.read", { path: root, limit: 1 });
+    assert.deepEqual(
+      [folderRead.entries.length, folderRead.status, folderRead.content],
+      [1, "partial", undefined],
+      "reading a folder returns one page of its listing"
+    );
+    const folderEntries = [...folderRead.entries];
+    let folderPage = folderRead;
+    while (folderPage.cursor) {
+      folderPage = await call("files.read", {
+        path: root,
+        cursor: folderPage.cursor,
+      });
+      folderEntries.push(...folderPage.entries);
+    }
+    const fullListing = await call("files.list", { path: root });
+    assert.deepEqual(
+      folderEntries
+        .map((entry) => entry.path)
+        .toSorted((a, b) => a.localeCompare(b)),
+      fullListing.entries
+        .map((entry) => entry.path)
+        .toSorted((a, b) => a.localeCompare(b)),
+      "folder read pages match files.list"
+    );
+    assert.ok(
+      folderPage.skipped.some((s) => s.path === join(root, "escape")),
+      "a link out of the allowed folder is skipped, as in files.list"
+    );
     const realNow = Date.now;
     try {
       let ticks = 0;

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { folderRulesSchema, permissionsSchema } from "../shared/permissions";
@@ -7,7 +7,7 @@ import {
   sessionPoliciesSchema,
 } from "../shared/protocol";
 import { sharingSchema } from "../shared/sharing";
-import { policyFor } from "./agents/policy";
+import { sessionGrants } from "./agents/policy";
 import { deviceFor, deviceForConnection, refreshConnectedDevice } from "./auth";
 import {
   changeActivePermissions,
@@ -121,46 +121,19 @@ export async function sessionPolicies(
   if (!device) {
     return failure("unauthorized", 401);
   }
-  const input = await body<{ authorities?: unknown }>(request);
-  if (
-    !Array.isArray(input.authorities) ||
-    input.authorities.length > 64 ||
-    !input.authorities.every((id) => typeof id === "string" && id.length <= 100)
-  ) {
+  const input = z
+    .object({ authorities: z.array(z.string().max(100)).max(64) })
+    .safeParse(await body(request));
+  if (!input.success) {
     return failure("invalid_authorities", 400);
   }
-  const rows = await database(env)
-    .select({
-      id: sql<string>`${connections.id}`,
-      expires_at: connections.access_expires_at,
-    })
-    .from(connections)
-    .innerJoin(devices, eq(devices.id, connections.device_id))
-    .where(
-      and(
-        eq(connections.device_id, device.id),
-        isNull(devices.removed_at),
-        eq(connections.status, "active"),
-        or(
-          isNull(connections.access_expires_at),
-          gt(connections.access_expires_at, new Date())
-        ),
-        inArray(connections.id, input.authorities)
-      )
-    )
-    .all();
-  const policies = await Promise.all(
-    rows.map(async (row) => ({
-      ...(await policyFor(env, row.id)),
-      expiresAt: epochMs(row.expires_at),
-    }))
-  );
+  const grants = await sessionGrants(env, device.id, input.data.authorities);
   return json(
     sessionPoliciesSchema.parse({
-      policies: policies.map((p) => ({
-        authority: p.authority,
-        expiresAt: p.expiresAt ?? null,
-        permissions: p.permissions,
+      policies: grants.map(({ grant, policy }) => ({
+        authority: grant.id,
+        expiresAt: grant.expires_at,
+        permissions: policy.permissions,
       })),
     })
   );

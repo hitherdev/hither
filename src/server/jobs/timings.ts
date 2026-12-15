@@ -4,20 +4,17 @@ const second = 1000;
 const minute = 60 * second;
 const hour = 60 * minute;
 
-/**
- * How long an online call waits for its reply before it becomes a job.
- * `files.read` gets longer because PDFs and large media take a while to read;
- * a macOS privacy prompt still returns at once as `waiting_on_person`.
- */
-const directAnswerMs = {
-  default: 5 * second,
-  "files.read": 15 * second,
-};
+// Allow for the helper's eight-second search, media decoding and cold
+// backend launches. A privacy prompt still returns immediately.
+const longerDirectWait = new Set([
+  "files.read",
+  "files.search",
+  "browser.call",
+  "desktop.call",
+]);
 
 export function directAnswerFor(operation: string): number {
-  return operation === "files.read"
-    ? directAnswerMs["files.read"]
-    : directAnswerMs.default;
+  return longerDirectWait.has(operation) ? 15 * second : 5 * second;
 }
 
 /** The broker gives up on a reply after this long without a reply or heartbeat. */

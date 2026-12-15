@@ -1,11 +1,15 @@
 import type { ConsoleResult } from "../../src/server/console/console";
+import { encodeActivityCursor } from "../../src/server/console/contracts";
 import type {
+  ActivityPage,
   ConsoleAction,
   ConsoleInput,
   ConsoleData,
 } from "../../src/server/console/contracts";
 
 export type {
+  ActivityEntry,
+  ActivityPage,
   ConsoleAction,
   ConsoleInput,
   ConsoleData,
@@ -59,7 +63,33 @@ export async function consoleRequest(
   return result;
 }
 
-function consoleError(result: unknown): string {
+/** One page of history, newest first; `before` continues an earlier page. */
+export async function activityRequest(
+  before: ActivityPage["next"]
+): Promise<ActivityPage> {
+  const query = before
+    ? `?before=${encodeURIComponent(encodeActivityCursor(before))}`
+    : "";
+  const response = await fetch(`/api/console/activity${query}`, {
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+  });
+  const result: unknown = await response.json();
+  if (!response.ok) {
+    throw new Error(
+      consoleError(
+        result,
+        "Could not load activity. Check your connection and try again."
+      )
+    );
+  }
+  return result as ActivityPage;
+}
+
+function consoleError(
+  result: unknown,
+  fallback = "Could not save changes. Check your connection and try again."
+): string {
   const code =
     typeof result === "object" &&
     result !== null &&
@@ -67,8 +97,5 @@ function consoleError(result: unknown): string {
     typeof result.error === "string"
       ? result.error
       : "";
-  return (
-    errors[code] ??
-    "Could not save changes. Check your connection and try again."
-  );
+  return errors[code] ?? fallback;
 }

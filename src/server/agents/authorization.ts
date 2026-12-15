@@ -39,21 +39,28 @@ import { liveIdentityFor } from "./lifecycle";
 import {
   activeConnection,
   activePolicy,
-  implicitPolicy,
+  loadPolicy,
+  policyQuery,
+  policyFromRows,
+  requirePolicy,
   requireOperation,
 } from "./policy";
 import type { Actor } from "./policy";
 
 export type { Actor } from "./policy";
 export type { OperationReply as Reply } from "../../shared/protocol";
-export async function actorFor(request: Request, env: Env): Promise<Actor> {
+export async function actorFor(
+  request: Request,
+  env: Env,
+  target?: { deviceId?: string }
+): Promise<Actor> {
   const token = bearer(request);
   if (!token?.startsWith("hither_at_")) {
     throw new ApiError("unauthorized", 401);
   }
   const url = new URL(request.url);
   const resource = `${url.origin}${url.pathname.startsWith("/api/") ? "/mcp" : url.pathname}`;
-  return await oauthActor(env, token, resource);
+  return await oauthActor(env, token, resource, target);
 }
 
 export async function listDevices(env: Env, actor: Actor) {
@@ -96,13 +103,15 @@ export async function authorizeCall(
     args?: unknown;
   } & DeviceRoute
 ) {
-  const checkedAt = Date.now();
   const { agentId } = actor;
   const operation = validateOperation(call.operation, call.args ?? {});
-  const { grant, policy } =
-    call.access ?? (await activePolicy(env, actor, call.deviceId));
-  policy.expiresAt = grant.expires_at;
-  policy.checkedAt = checkedAt;
+  const access = call.access ?? (await activePolicy(env, actor, call.deviceId));
+  const { grant } = access;
+  const policy = {
+    ...access.policy,
+    expiresAt: grant.expires_at,
+    checkedAt: access.checkedAt,
+  };
   requireOperation(policy, operation.operation);
   const telemetry: CallTelemetry = {
     grantId: grant.id,
@@ -115,6 +124,8 @@ export async function authorizeCall(
     operation,
     policy: toPolicyWire(policy),
     grant,
+    /** The connection as loaded, for work that outlives the call. */
+    access,
     telemetry,
   };
 }
@@ -180,10 +191,14 @@ export async function resolveDevice(
   actor: Actor,
   deviceId?: string
 ): Promise<DeviceRoute> {
+  const initial =
+    actor.initialPolicy?.deviceId === deviceId
+      ? actor.initialPolicy
+      : undefined;
   if (deviceId) {
-    return { deviceId };
+    return { deviceId, access: initial && requirePolicy(initial.access) };
   }
-  const access = await implicitPolicy(env, actor);
+  const access = initial ? initial.access : await loadPolicy(env, actor);
   if (access === null) {
     throw new ApiError("no_computer", 409, { next: "devices action connect" });
   }
@@ -206,15 +221,17 @@ const handleArguments = new Map<string, "sessionId" | "transferId">([
   ["bulk.cancel", "transferId"],
 ]);
 
+const routingHandles = z.object({
+  sessionId: z.string().optional(),
+  transferId: z.string().optional(),
+});
+
 function handleDevice(operation: string, args: unknown): string | undefined {
   const name = handleArguments.get(operation);
   if (!name) {
     return undefined;
   }
-  const handle = z
-    .object({ [name]: z.string() })
-    .loose()
-    .safeParse(args);
+  const handle = routingHandles.safeParse(args);
   const value = handle.success ? handle.data[name] : undefined;
   return value ? parseCallId(value)?.deviceId : undefined;
 }
@@ -251,7 +268,8 @@ export async function resolveCallDevice(
 async function oauthActor(
   env: Env,
   token: string,
-  resource: string
+  resource: string,
+  target?: { deviceId?: string }
 ): Promise<Actor> {
   if (!env.BETTER_AUTH_SECRET || !env.BETTER_AUTH_URL) {
     throw new Error(
@@ -262,11 +280,14 @@ async function oauthActor(
   const configured = `${origin}/mcp`;
   const userinfo = `${origin}/api/auth/oauth2/userinfo`;
   const clock = sql`unixepoch('subsec')*1000`;
-  const identity = await database(env)
+  const db = database(env);
+  const query = db
     .select({
       kind: agents.kind,
       agentId: agents.id,
       client: agents.client_name,
+      clientVersion: agents.client_version,
+      lastSeenAt: agents.last_seen_at,
     })
     .from(oauthAccessToken)
     .innerJoin(oauthClient, eq(oauthClient.clientId, oauthAccessToken.clientId))
@@ -297,14 +318,50 @@ async function oauthActor(
         liveIdentityFor(env)
       )
     )
-    .get();
+    .limit(1);
+  let identity;
+  let initialPolicy: Actor["initialPolicy"];
+  if (target) {
+    // One primary statement per POST. A valid identity must survive a
+    // missing grant so the caller sees a machine error instead of a 401.
+    const authenticated = db.$with("authenticated").as(query);
+    const agentId = db
+      .select({ id: authenticated.agentId })
+      .from(authenticated);
+    const checkedAt = Date.now();
+    const access = policyQuery(env, sql`(${agentId})`, target.deviceId).as(
+      "access"
+    );
+    const rows = await db
+      .with(authenticated)
+      .select()
+      .from(authenticated)
+      .leftJoin(access, sql`true`)
+      .orderBy(access.folder_id);
+    identity = rows[0]?.authenticated;
+    initialPolicy = {
+      deviceId: target.deviceId,
+      access: policyFromRows(
+        rows.flatMap((row) => (row.access ? [row.access] : [])),
+        checkedAt
+      ),
+    };
+  } else {
+    identity = await query.get();
+  }
   if (!identity?.agentId) {
     throw new ApiError("unauthorized", 401);
   }
   return {
+    initialPolicy,
     kind: identity.kind,
     agentId: identity.agentId,
     client: clientLabel(identity.client),
+    stored: {
+      clientName: identity.client,
+      clientVersion: identity.clientVersion,
+      lastSeenAt: identity.lastSeenAt?.getTime() ?? null,
+    },
   };
 }
 

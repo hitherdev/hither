@@ -1,6 +1,6 @@
 import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
-import { and, eq, gt, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Actor } from "../agents/access";
@@ -138,7 +138,9 @@ async function verifyDeviceFilter(
     .where(
       and(
         eq(connections.agent_id, agentId),
-        inArray(connections.device_id, deviceIds),
+        // One bound JSON array: D1 allows only 100 bound parameters, and a
+        // filter may name 100 machines.
+        sql`${connections.device_id} IN (SELECT value FROM json_each(${JSON.stringify(deviceIds)}))`,
         allowEnded
           ? undefined
           : and(

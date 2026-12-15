@@ -241,3 +241,130 @@ test("setup local mcp", async () => {
     fixture.db.close();
   }
 });
+
+test("session refresh reads all live permissions in one query after authentication", async () => {
+  const fixture = await workerFixture();
+  const { db, env } = fixture;
+  try {
+    const agents = agentFixture(fixture);
+    const account = await agents.account();
+    const request = await agents.connect(account.token);
+    const token = crypto.randomUUID().repeat(2);
+    const { body: machine } = await agents.api("/api/devices/register", null, {
+      code: request.code,
+      name: "Shared",
+      deviceToken: token,
+    });
+    const permissions = {
+      read: "all",
+      write: "all",
+      terminal: "full",
+      browser: true,
+      desktop: true,
+      mcp: true,
+    };
+    const restricted = { ...permissions, write: "off", browser: false };
+    db.prepare(
+      "INSERT INTO device_accounts(device_id,account_id,permissions) VALUES(?,?,?)"
+    ).run(machine.deviceId, account.accountId, JSON.stringify(restricted));
+    const insert = db.prepare(
+      "INSERT INTO connections(id,agent_id,device_id,status,approved_at,access_expires_at,requested_permissions,permissions,approved_permissions) VALUES(?,?,?,'active',0,?,?,?,?)"
+    );
+    const expires = Date.now() + 60_000;
+    const authorities = Array.from({ length: 64 }, (_, index) => {
+      const id = crypto.randomUUID();
+      const agent = crypto.randomUUID();
+      db.prepare(
+        "INSERT INTO agents(id,kind,name) VALUES(?,'anonymous_oauth','test')"
+      ).run(agent);
+      insert.run(
+        id,
+        agent,
+        machine.deviceId,
+        index === 0 ? expires : null,
+        JSON.stringify(permissions),
+        JSON.stringify(permissions),
+        JSON.stringify(permissions)
+      );
+      return id;
+    });
+    const prepare = env.DB.prepare;
+    let queries = 0;
+    env.DB.prepare = (sql) => {
+      queries++;
+      return prepare(sql);
+    };
+    const refresh = async (ids) =>
+      await agents.api("/api/device/session-policies", token, {
+        authorities: ids,
+      });
+    const result = await refresh(authorities);
+    assert.equal(result.status, 200);
+    const byId = new Map(result.body.policies.map((p) => [p.authority, p]));
+    assert.equal(byId.size, 64);
+    assert.deepEqual(byId.get(authorities[1]).permissions, restricted);
+    assert.deepEqual(byId.get(authorities[0]), {
+      authority: authorities[0],
+      expiresAt: expires,
+      permissions: {
+        ...restricted,
+        terminal: "sandboxed",
+        mcp: false,
+        desktop: false,
+      },
+    });
+    assert.equal(queries, 2);
+
+    // A grant past what the machine approved is left out without costing the
+    // others their access: no approval, a lifted block, or an old sharing
+    // revision. A narrower approval narrows the answer.
+    const [, unapproved, unblocked, stale, narrowed, shared] = authorities;
+    const set = (column, value, id) =>
+      db
+        .prepare(`UPDATE connections SET ${column}=? WHERE id=?`)
+        .run(value, id);
+    set("approved_permissions", null, unapproved);
+    set(
+      "approved_folders",
+      JSON.stringify({ allow: [], block: ["/private"] }),
+      unblocked
+    );
+    set(
+      "approved_permissions",
+      JSON.stringify({ ...permissions, terminal: "off" }),
+      narrowed
+    );
+    db.prepare(
+      "UPDATE device_accounts SET trust_revision=2, shareable_permissions=? WHERE device_id=?"
+    ).run(JSON.stringify({ ...permissions, desktop: false }), machine.deviceId);
+    set("trust_revision", 1, stale);
+    set("trust_revision", 2, shared);
+    queries = 0;
+    const bounded = new Map(
+      (await refresh(authorities)).body.policies.map((p) => [p.authority, p])
+    );
+    assert.equal(queries, 2);
+    assert.equal(bounded.size, 61);
+    for (const id of [unapproved, unblocked, stale]) {
+      assert.equal(bounded.has(id), false);
+    }
+    assert.equal(bounded.get(narrowed).permissions.terminal, "off");
+    assert.deepEqual(bounded.get(shared).permissions, {
+      ...restricted,
+      desktop: false,
+    });
+    db.prepare("UPDATE connections SET access_expires_at=1 WHERE id=?").run(
+      authorities[0]
+    );
+    assert.deepEqual(
+      (await refresh([authorities[0], crypto.randomUUID()])).body.policies,
+      []
+    );
+    assert.equal(
+      (await refresh([...authorities, request.connectionId])).status,
+      400
+    );
+  } finally {
+    db.close();
+  }
+});

@@ -27,15 +27,21 @@ export type BulkUpload = BulkTransfer & {
 
 /** A killed session was stopped or ended by a signal. */
 export type TerminalStatus = "running" | "completed" | "killed";
+/** A session's state and one page of its output from a byte cursor. */
 export interface SessionOutput {
-  more: boolean;
-  data: string;
-  cursor: number;
-  bytesDropped: number;
+  sessionId: string;
   status: TerminalStatus;
   waitingForInput: boolean;
   exitCode: number | null;
   signal: string | null;
+  stdout: string;
+  stderr: string;
+  /** Pass to `shell.read` to continue after this page. */
+  cursor: number;
+  /** Output after `cursor` is already buffered. */
+  more: boolean;
+  /** Output between the requested cursor and this page that was discarded. */
+  bytesDropped: number;
 }
 export interface SessionInfo {
   id: string;
@@ -69,7 +75,7 @@ export interface OperationInputs {
   };
   "shell.write": {
     sessionId: string;
-    input?: string;
+    input: string;
     cursor?: number;
     yieldMs?: number;
   };
@@ -135,11 +141,13 @@ export interface LocalMcpServer {
 export interface OperationResults {
   "shell.start": { sessionId: string };
   "shell.read": SessionOutput;
-  "shell.write": OperationResults["shell.exec"];
+  "shell.write": SessionOutput;
   "shell.status": SessionOutput;
   "shell.kill": SessionOutput;
   "shell.list": { sessions: SessionInfo[] };
   "files.read": Completeness & {
+    /** Set when `path` is a folder: one page of its listing, as `files.list`. */
+    entries?: { path: string; directory: boolean }[];
     content?: string;
     base64?: string;
     binary?: boolean;
@@ -173,18 +181,7 @@ export interface OperationResults {
     modifiedAt: number;
     diff: string;
   };
-  "shell.exec": {
-    status: TerminalStatus;
-    waitingForInput: boolean;
-    exitCode: number | null;
-    signal: string | null;
-    stdout: string;
-    stderr: string;
-    sessionId: string;
-    cursor: number;
-    bytesDropped: number;
-    sandbox?: unknown;
-  };
+  "shell.exec": SessionOutput & { sandbox?: unknown };
   "browser.call": unknown;
   "desktop.call": unknown;
   "bulk.export": BulkTransfer;

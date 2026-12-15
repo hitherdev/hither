@@ -31,17 +31,27 @@ export const Route = createFileRoute("/dashboard")({
     }
     return { pane, item };
   },
-  loader: async ({ cause }) => await loadDashboard({ data: cause !== "stay" }),
+  // History loads with the page only where it shows; other panes skip it.
+  loader: async ({ cause, location }) => {
+    const { pane } = location.search as DashboardSearch;
+    return await loadDashboard({
+      data: {
+        snapshot: cause !== "stay",
+        activity: pane === undefined || pane === "home" || pane === "activity",
+      },
+    });
+  },
   component: Page,
 });
 function Page() {
   const { pane, item } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { account, snapshot } = Route.useLoaderData();
+  const { account, snapshot, activity } = Route.useLoaderData();
   return (
     <DeviceConsole
       account={account}
       initialSnapshot={snapshot ?? undefined}
+      initialActivity={activity ?? undefined}
       pane={pane}
       item={item}
       changePane={async (next, nextItem) =>

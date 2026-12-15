@@ -38,47 +38,59 @@ export async function invoke(
     route
   );
   const { agentId, operation, policy, grant, telemetry } = authorized;
-  const id = callId(call.deviceId, call.requestId);
-  const broker = env.DEVICES.getByName(call.deviceId);
-  if (
-    !operation.operation.startsWith("shell.") &&
-    !operation.operation.startsWith("bulk.")
-  ) {
-    const reply = await broker
-      .runCall(
-        { id, deadline: call.deadline, ...operation, policy },
-        {
-          agentId,
-          grantId: grant.id,
-          grantExpiresAt: grant.expires_at,
-          telemetry,
-        }
-      )
-      .then((encoded) => JSON.parse(encoded) as Reply)
-      .catch(async (error: unknown) =>
-        adoptedCallReply(
-          await jobAfterUncertainCall(error, broker, id, agentId)
-        )
-      );
-    return { ...reply, id: call.requestId };
+  const { deviceId, requestId, deadline } = call;
+  if (operation.operation.startsWith("bulk.")) {
+    const result = await executeBulk(env, actor, authorized, origin, requestId);
+    return { id: requestId, ok: true, result };
   }
+
+  const broker = env.DEVICES.getByName(deviceId);
   if (
     ["shell.read", "shell.status", "shell.list"].includes(operation.operation)
   ) {
-    // Idempotent reads skip call-log admission, so the broker key must
-    // never be the caller's ID: another caller could reuse it and receive this
-    // reply.
+    // These reads skip admission. A fresh key prevents two callers that
+    // chose the same request ID from receiving each other's output.
     const reply = JSON.parse(
       await broker.executeOperation({
         id: crypto.randomUUID(),
-        deadline: call.deadline,
+        deadline,
         ...operation,
         policy,
       })
     ) as Reply;
-    return { ...reply, id: call.requestId };
+    return { ...reply, id: requestId };
   }
-  return await executeAuthorizedCall(env, actor, call, authorized, origin);
+
+  const id = callId(deviceId, requestId);
+  const invocation = { id, deadline, ...operation, policy };
+  const terminal = operation.operation.startsWith("shell.");
+  try {
+    const encoded = terminal
+      ? await broker.executeLogged(invocation, agentId, telemetry)
+      : await broker.runCall(invocation, {
+          agentId,
+          grantId: grant.id,
+          grantExpiresAt: grant.expires_at,
+          telemetry,
+        });
+    const reply = JSON.parse(encoded) as Reply;
+    return { ...reply, id: requestId };
+  } catch (error) {
+    // The machine may have acted before the broker's reply was lost.
+    // Only non-terminal calls can become jobs. Never dispatch again.
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    const unknown = new ApiError("outcome_unknown", 409, {
+      requestId,
+      deviceId,
+    });
+    if (terminal) {
+      throw unknown;
+    }
+    const job = await jobAfterUncertainCall(unknown, broker, id, agentId);
+    return { ...adoptedCallReply(job), id: requestId };
+  }
 }
 
 /** Routes and authorizes a call, recording a refusal before it reaches the computer. */
@@ -112,70 +124,6 @@ async function authorizeInvocation(
   }
 }
 
-async function executeAuthorizedCall(
-  env: Env,
-  actor: Actor,
-  call: z.infer<typeof invocationInput> & {
-    deviceId: string;
-    deadline: number;
-  },
-  {
-    agentId,
-    operation,
-    policy,
-    telemetry,
-  }: Awaited<ReturnType<typeof authorizeCall>>,
-  origin?: string
-): Promise<Reply> {
-  const broker = env.DEVICES.getByName(call.deviceId);
-  const id = callId(call.deviceId, call.requestId);
-  const bulk = operation.operation.startsWith("bulk.");
-  if (
-    bulk &&
-    !(await broker.reserveCall(id, agentId, operation.operation, telemetry))
-  ) {
-    throw new ApiError("duplicate_request_id", 409);
-  }
-  try {
-    const reply = bulk
-      ? {
-          id: call.requestId,
-          ok: true,
-          result: await executeBulk(
-            env,
-            actor,
-            call.deviceId,
-            operation.operation,
-            operation.args,
-            origin,
-            call.requestId
-          ),
-        }
-      : {
-          ...(JSON.parse(
-            await broker.executeLogged(
-              { id, deadline: call.deadline, ...operation, policy },
-              agentId,
-              telemetry
-            )
-          ) as Reply),
-          id: call.requestId,
-        };
-    if (reply.error === "duplicate_request_id") {
-      throw new ApiError("duplicate_request_id", 409);
-    }
-    if (bulk) {
-      await broker.finishCall(id, replyStatus(reply));
-    }
-    return reply;
-  } catch (error) {
-    if (bulk) {
-      await broker.finishCall(id, errorStatus(error));
-    }
-    throw error;
-  }
-}
-
 export async function invokeRoute(
   request: Request,
   env: Env
@@ -188,13 +136,6 @@ export async function invokeRoute(
     new URL(request.url).origin
   );
   return json(reply, reply.ok ? 200 : 409);
-}
-
-function replyStatus(reply: Reply): string {
-  return reply.ok ? "completed" : (reply.error ?? "failed");
-}
-function errorStatus(error: unknown): string {
-  return error instanceof ApiError ? error.message : "failed";
 }
 
 export {

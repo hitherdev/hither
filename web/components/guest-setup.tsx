@@ -125,5 +125,7 @@ function pollingInterval(
   if (connectionEnded(state)) {
     return false;
   }
-  return 3000;
+  // Approval needs a quick response. Once paired, refresh presence less
+  // often. Focus, reconnect and local changes still refresh immediately.
+  return state === "connected" || state === "offline" ? 30_000 : 3000;
 }

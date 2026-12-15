@@ -1,10 +1,16 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { authClient } from "./auth-client";
-import { consoleRequest } from "./console-client";
+import { activityRequest, consoleRequest } from "./console-client";
 import type {
+  ActivityPage,
   ConsoleAction,
   ConsoleData,
   ConsoleInput,
@@ -22,7 +28,15 @@ export function useConsole(accountId: string, initialSnapshot?: ConsoleData) {
     initialData: initialSnapshot,
     refetchOnMount: !initialSnapshot,
     queryFn: async () => await consoleRequest(),
-    refetchInterval: 5000,
+    // Setup and presence refresh on entry, focus, reconnect and after each
+    // change. Only a request waiting for approval on a computer is polled
+    // quickly; otherwise a visible tab refreshes presence once a minute.
+    refetchInterval: (query) =>
+      query.state.data?.grants.some((g) => g.status === "pending")
+        ? 5000
+        : 60_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     retry: 1,
   });
   const mutation = useMutation({
@@ -72,6 +86,35 @@ export function useConsole(accountId: string, initialSnapshot?: ConsoleData) {
     },
     logout,
   };
+}
+
+/**
+ * History for Home and Activity, newest first, one page at a time. Other
+ * panes leave it disabled, so they ask no computer for history. A visible
+ * first page refreshes every 30 seconds; once older pages are loaded, only
+ * focus or reconnect refreshes them.
+ */
+export function useConsoleActivity(
+  accountId: string,
+  initialPage: ActivityPage | undefined,
+  enabled: boolean
+) {
+  return useInfiniteQuery({
+    queryKey: ["console-activity", accountId],
+    initialPageParam: null as ActivityPage["next"],
+    queryFn: async ({ pageParam }) => await activityRequest(pageParam),
+    getNextPageParam: (page) => page.next,
+    initialData: initialPage
+      ? { pages: [initialPage], pageParams: [null] }
+      : undefined,
+    enabled,
+    staleTime: 15_000,
+    refetchInterval: (query) =>
+      (query.state.data?.pages.length ?? 1) > 1 ? false : 30_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    retry: 1,
+  });
 }
 
 function actionMessage(action: ConsoleAction): string {

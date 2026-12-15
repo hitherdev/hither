@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, LoaderCircle, Plus, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState } from "react";
@@ -8,6 +9,37 @@ import { useVisitor } from "../lib/visitor";
 import { InstallHelper } from "./install-helper";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
+
+/**
+ * Whether the pending setup added its computer. While the dialog is open it
+ * asks about that one enrollment, then refreshes the dashboard once.
+ */
+function useEnrollmentSaved(
+  data: ConsoleData | undefined,
+  pending: Enrollment | null,
+  open: boolean
+): boolean {
+  const cache = useQueryClient();
+  const id = pending?.id ?? null;
+  const known = Boolean(
+    id && data?.enrollments.some((e) => e.id === id && Boolean(e.device_id))
+  );
+  const status = useQuery({
+    queryKey: ["enrollment-status", id],
+    queryFn: async () => {
+      const result = await consoleRequest("enrollment-status", { id: id! });
+      if (result.state === "saved") {
+        await cache.invalidateQueries({ queryKey: ["console"] });
+      }
+      return result;
+    },
+    enabled: open && id !== null && !known,
+    refetchInterval: (query) =>
+      query.state.data?.state === "pending" ? 3000 : false,
+    retry: 1,
+  });
+  return known || status.data?.state === "saved";
+}
 
 export function EnrollComputer({
   data,
@@ -23,11 +55,7 @@ export function EnrollComputer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { phone } = useVisitor();
-  const finished =
-    pending !== null &&
-    Boolean(
-      data?.enrollments.some((e) => e.id === pending.id && Boolean(e.device_id))
-    );
+  const finished = useEnrollmentSaved(data, pending, open);
   async function begin() {
     setOpen(true);
     if (pending && pending.expiresAt > Date.now() && !finished) {

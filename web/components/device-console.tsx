@@ -13,11 +13,16 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import type { ConsoleAct, ConsoleData } from "../lib/console-client";
+import type {
+  ActivityPage,
+  ConsoleAct,
+  ConsoleData,
+} from "../lib/console-client";
 import type { loadConsoleAccount } from "../lib/console.functions";
-import { useConsole } from "../lib/use-console";
+import { useConsole, useConsoleActivity } from "../lib/use-console";
 import { AccountSignIn } from "./account-signin";
 import { ConsoleActivity } from "./console-activity";
+import type { ActivityFeed } from "./console-activity";
 import { ConsoleAgents } from "./console-agents";
 import { ConsoleLoading } from "./console-common";
 import { ConsoleComputers } from "./console-computers";
@@ -72,13 +77,19 @@ const morePanes = [
 export function DeviceConsole({
   account,
   initialSnapshot,
+  initialActivity,
   ...navigation
-}: { account: Account; initialSnapshot?: ConsoleData } & Navigation) {
+}: {
+  account: Account;
+  initialSnapshot?: ConsoleData;
+  initialActivity?: ActivityPage;
+} & Navigation) {
   if (account.user) {
     return (
       <SignedInConsole
         user={account.user}
         initialSnapshot={initialSnapshot}
+        initialActivity={initialActivity}
         {...navigation}
       />
     );
@@ -111,13 +122,32 @@ export function DeviceConsole({
 function SignedInConsole({
   user,
   initialSnapshot,
+  initialActivity,
   ...navigation
 }: {
   user: NonNullable<Account["user"]>;
   initialSnapshot?: ConsoleData;
+  initialActivity?: ActivityPage;
 } & Navigation) {
   const { snapshot, act, busy, message, error, dismissMessage, logout } =
     useConsole(user.id, initialSnapshot);
+  const history = useConsoleActivity(
+    user.id,
+    initialActivity,
+    showsActivity(navigation.pane)
+  );
+  const feed: ActivityFeed = {
+    entries: history.data?.pages.flatMap((page) => page.entries),
+    error: history.error?.message ?? null,
+    hasMore: history.hasNextPage,
+    loadingMore: history.isFetchingNextPage,
+    loadMore: () => {
+      void history.fetchNextPage();
+    },
+    retry: () => {
+      void history.refetch();
+    },
+  };
   return (
     <ConsoleFrame
       {...navigation}
@@ -166,12 +196,18 @@ function SignedInConsole({
         {...navigation}
         user={user}
         data={snapshot.data}
+        feed={feed}
         act={act}
         busy={busy}
       />
     </ConsoleFrame>
   );
 }
+/** Only Home and Activity show history, so only they load it. */
+function showsActivity(pane: Pane): boolean {
+  return pane === "home" || pane === "activity";
+}
+
 function navCount(data: ConsoleData | undefined, pane: Pane) {
   if (!data) {
     return null;
@@ -301,11 +337,13 @@ function ConsoleContent({
   changePane,
   user,
   data,
+  feed,
   ...actions
 }: Navigation &
   Actions & {
     user: NonNullable<Account["user"]>;
     data: ConsoleData | undefined;
+    feed: ActivityFeed;
   }) {
   if (pane === "helper") {
     return (
@@ -332,11 +370,12 @@ function ConsoleContent({
     return <ConsoleAgents data={data} {...navigation} {...actions} />;
   }
   if (pane === "activity") {
-    return <ConsoleActivity data={data} />;
+    return <ConsoleActivity data={data} feed={feed} />;
   }
   return (
     <ConsoleHome
       data={data}
+      feed={feed}
       firstName={(user.name || "").split(" ")[0] ?? ""}
       {...navigation}
     />
