@@ -394,26 +394,29 @@ test("one helper owns a state directory through concurrent starts and crash reco
       await execute(process.execPath, [file, "revoke"], { env: cliEnv });
       assert.deepEqual(calls, ["/api/device/revoke"]);
       if (process.platform === "linux") {
-        await assert.rejects(
-          execute(
-            process.execPath,
-            [file, "open", "hither://connect?code=C-123456789ABC"],
-            {
+        // Windows passes a clicked link on with a slash after the host.
+        for (const link of [
+          "hither://connect?code=C-123456789ABC",
+          "hither://connect/?code=C-123456789ABC",
+        ]) {
+          calls.length = 1;
+          await assert.rejects(
+            execute(process.execPath, [file, "open", link], {
               env: {
                 ...cliEnv,
                 HITHER_URL: `http://127.0.0.1:${api.address().port}`,
                 DISPLAY: "",
                 WAYLAND_DISPLAY: "",
               },
-            }
-          ),
-          (error) => error.code === 1
-        );
-        assert.deepEqual(
-          calls.slice(1),
-          ["/api/pairings/inspect", "/api/pairings/deny"],
-          "a stopped helper reaches local setup and preserves refusal"
-        );
+            }),
+            (error) => error.code === 1
+          );
+          assert.deepEqual(
+            calls.slice(1),
+            ["/api/pairings/inspect", "/api/pairings/deny"],
+            `a stopped helper reaches local setup and preserves refusal: ${link}`
+          );
+        }
       }
       await assert.rejects(readFile(join(directory, "device.json")), {
         code: "ENOENT",

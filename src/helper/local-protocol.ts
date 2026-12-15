@@ -5,6 +5,10 @@ import { callHandle } from "../shared/handle";
 import { folderRulesSchema, permissionsSchema } from "../shared/permissions";
 import { sharingSchema } from "../shared/sharing";
 
+/** A setup link. Windows adds a slash after the host when one is clicked. */
+export const setupLink =
+  /^hither:\/\/connect\/?\?code=(?<code>[CE]-[A-F0-9]{12})$/;
+
 export interface LocalMenuItem {
   icon?: string;
   id?: string;
@@ -172,10 +176,7 @@ export const localOperations = {
   },
   "setup.connect": {
     input: z.strictObject({
-      link: z
-        .string()
-        .regex(/^hither:\/\/connect\?code=[CE]-[A-F0-9]{12}$/)
-        .optional(),
+      link: z.string().regex(setupLink).optional(),
     }),
     output: accepted,
   },

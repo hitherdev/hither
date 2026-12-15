@@ -2,17 +2,16 @@ import { enterSetup, openApp, startThisRelease } from "./app";
 import { notify } from "./consent-dialog";
 import { HelperStoppedError, contactHelper } from "./local-control";
 import { interactionBusy } from "./local-interaction";
+import { setupLink } from "./local-protocol";
 import { runningHelperOutdated } from "./takeover";
 
 function parseDeepLink(value: unknown): string {
-  if (
-    typeof value !== "string" ||
-    value.length !== 36 ||
-    !/^hither:\/\/connect\?code=[CE]-[A-F0-9]{12}$/.test(value)
-  ) {
+  const code =
+    typeof value === "string" ? setupLink.exec(value)?.groups?.code : undefined;
+  if (!code) {
     throw new Error("invalid_hither_link");
   }
-  return value.slice("hither://connect?code=".length);
+  return code;
 }
 export async function acceptDeepLink(value: unknown): Promise<boolean> {
   const code = parseDeepLink(value);

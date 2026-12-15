@@ -93,13 +93,13 @@ try {
   await bundleTest(
     {
       ...virtualEntry(
-        'export { windowsEntryScript } from "./src/helper/app-entry.ts";'
+        'export { windowsEntryScript } from "./src/helper/app-entry.ts"; export { setupLink } from "./src/helper/local-protocol.ts";'
       ),
       platform: "node",
     },
     { format: "es", file: entryPath, codeSplitting: false }
   );
-  const { windowsEntryScript } = await import(
+  const { setupLink, windowsEntryScript } = await import(
     new URL(`file:///${entryPath.replaceAll("\\", "/")}`)
   );
   const opened = join(directory, "opened.txt");
@@ -126,7 +126,14 @@ try {
       received = await readFile(opened, "utf-8").catch(() => "");
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    assert.deepEqual(JSON.parse(received || "null"), ["open", link]);
+    const [verb, receivedLink, ...rest] = JSON.parse(received || "[]");
+    assert.deepEqual([verb, rest], ["open", []]);
+    // Windows may rewrite the link, so check the helper still accepts it.
+    assert.equal(
+      setupLink.exec(receivedLink)?.groups.code,
+      "C-ABCDEF123456",
+      receivedLink
+    );
     assert.equal(
       powershell(
         "Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Hither.lnk')"
