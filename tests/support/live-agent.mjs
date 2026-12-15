@@ -78,8 +78,18 @@ export async function oauthAgent(
           .join("; "),
       }
     );
-    assert.equal(approved.status, 303, await approved.clone().text());
-    returned = new URL(approved.headers.get("Location"));
+    if (approved.headers.get("Content-Type")?.startsWith("text/html")) {
+      assert.equal(approved.status, 200, await approved.clone().text());
+      const handoff = await approved.text();
+      returned = new URL(
+        /<a id="oauth-return"[^>]*href="([^"]+)"/
+          .exec(handoff)[1]
+          .replaceAll("&amp;", "&")
+      );
+    } else {
+      assert.equal(approved.status, 303, await approved.clone().text());
+      returned = new URL(approved.headers.get("Location"));
+    }
   }
   const exchanged = await post(
     "/api/auth/oauth2/token",
