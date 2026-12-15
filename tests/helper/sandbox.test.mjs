@@ -210,13 +210,17 @@ test("sandbox", async () => {
     assert.equal(read.stdout, "plain notes", "ordinary files stay readable");
     assert.equal(read.sandbox.mode, "sandboxed", "sandboxed by default");
 
-    assert.match(read.sandbox.explanation, /dashboard/);
+    assert.match(read.sandbox.explanation, /approval on the machine/);
+    assert.doesNotMatch(read.sandbox.explanation, /dashboard/);
     const temporary = await run("echo temporary", { temporary: true });
     assert.match(
       temporary.sandbox.explanation,
       /requires a signed-in connection/
     );
-    assert.doesNotMatch(temporary.sandbox.explanation, /dashboard/);
+    assert.doesNotMatch(
+      temporary.sandbox.explanation,
+      /approval on the machine/
+    );
 
     const secret = await run("cat .ssh/id_ed25519");
     assert.notEqual(secret.exitCode, 0);

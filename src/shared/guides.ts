@@ -28,7 +28,7 @@ export const guideMetadata = {
   apps: {
     title: "Add Hither to your AI app",
     description:
-      "Verified MCP setup for Claude, ChatGPT, Gemini, Poke, Grok, Claude Code, Codex, Antigravity, OpenCode, Hermes, OpenClaw, Pi, Cursor and VS Code.",
+      "Verified MCP setup for Claude, ChatGPT, Gemini, Poke, Grok, Grok Bot, Muse, Instinct, Claude Code, Codex, Antigravity, OpenCode, Hermes, OpenClaw, Pi, Cursor and VS Code.",
     section: "start",
   },
   security: {

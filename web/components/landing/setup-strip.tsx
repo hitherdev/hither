@@ -18,9 +18,9 @@ const snippetTabs: { id: SnippetId; label: string }[] = [
 function buildSnippets(origin: string): Record<SnippetId, string> {
   const mcpUrl = `${origin}/mcp`;
   return {
-    prompt: `Read ${origin}/skill.md and help me connect my machine.\nGive me the approval link and wait until it is online before working on it.`,
+    prompt: `Set up Hither using ${origin}/skill.md.\nInstall the MCP server yourself, ask me to sign in when needed, and give me the approval link for my machine.`,
     claude: `claude mcp add --scope user --transport http hither ${mcpUrl}\n\n# Then sign in once inside Claude Code:\n/mcp`,
-    codex: `codex mcp add hither --url ${mcpUrl}\n\n# Or install the plugin:\ncodex plugin marketplace add hitherdev/hither`,
+    codex: `codex mcp add hither --url ${mcpUrl}\n\n# Or install the plugin:\ncodex plugin marketplace add hitherdev/hither\ncodex plugin add hither@hither\ncodex mcp login hither`,
     mcp: `{\n  "mcpServers": {\n    "hither": {\n      "url": "${mcpUrl}"\n    }\n  }\n}`,
   };
 }
@@ -63,9 +63,8 @@ export function SetupStrip({ origin }: { origin: string }) {
           />
         </div>
         <p className="text-muted-foreground mb-5 text-sm leading-relaxed">
-          Add Hither to your AI app, or paste the prompt into Claude, ChatGPT,
-          Codex, Cursor, or Antigravity. It gives you a link to approve on your
-          machine.
+          Pick your AI app to add Hither in one click, or copy a setup snippet
+          for a coding agent. It gives you a link to approve on your machine.
         </p>
 
         <div className="mt-5 flex flex-wrap items-center gap-3">

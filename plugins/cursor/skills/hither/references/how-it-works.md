@@ -20,7 +20,7 @@ Your AI agent already knows how to call tools. Hither changes where they run: on
 | --- | --- | --- |
 | Who gets it | Any agent | An agent signed in to an account |
 | Ends | Within 24 hours | When someone removes it |
-| Terminal | Sandboxed. None on Windows. | Sandboxed, or full access if the person says yes on the machine |
+| Terminal | Sandboxed. None on Windows. | Sandboxed, or full access if the person says yes on the machine (no sandbox on Windows) |
 | Desktop (beta), MCP servers | No | If the person says yes on the machine |
 
 An agent without an account can be moved into one with a claim link. After that the machine's owner can make a temporary connection last.
@@ -47,8 +47,10 @@ Building an agent or platform on Hither? Email hello@hither.dev.
 | Setup link | 10 minutes |
 | Temporary access | Up to 24 hours |
 | Agent without an account | 5 machines at a time |
+| Agent without an account (daily / idle) | 20 connections per UTC day; removed after 7 idle days |
 | Claim link | 10 minutes |
 | Making a connection last | While it's active, or up to 12 hours after it expired |
+| Extension request cooldown | 10 minutes after an extension decision |
 | A call before it becomes a job | 5 seconds, 15 for reading a file |
 | Queued work | Up to 12 hours (30 minutes by default). Results stay an hour; a queued command's stay 24 hours. |
 | Pushing an upload, or a ready download | 1 hour |
@@ -58,3 +60,5 @@ Building an agent or platform on Hither? Email hello@hither.dev.
 | Finished transfer | Readable for 1 hour |
 | Wakeup events retained for polling or delivery | 24 hours or 1,000 events per agent, whichever comes first |
 | Wakeup webhook subscription | 15 minutes by default, up to 60 minutes (refresh before expiry; max 10 active per account agent) |
+
+Wakeup events (`job.settled`, `transfer.settled`, `connection.changed`) are available over MCP via `events/list`, `events/poll`, `events/subscribe` and `events/unsubscribe`.

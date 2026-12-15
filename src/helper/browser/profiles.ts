@@ -498,7 +498,7 @@ export async function selectedProfile(): Promise<ImportedProfile | undefined> {
     return await readImportedProfile(id);
   } catch (error) {
     throw new Error(
-      "browser_profile_missing: The browser copy the person chose for agents on this machine can't be read. Nothing was sent. Ask them to choose Start blank or copy sign-ins again in Hither.",
+      "browser_profile_missing: The browser copy the person chose for agents on this machine can't be read. Nothing was sent. Ask them to choose Use the default browser profile instead or copy sign-ins again in Hither.",
       { cause: error }
     );
   }

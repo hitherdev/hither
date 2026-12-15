@@ -100,12 +100,17 @@ export function ConsoleAgents({
           title="No agents yet"
         >
           <p className="text-muted-foreground max-w-[490px]">
-            Add Hither to your AI app's MCP settings and sign in. It shows up
-            here.
+            Pick your AI app on the home page to add Hither and sign in. It
+            shows up here.
           </p>
-          <Button variant="outline" onClick={() => changePane("guide")}>
-            Read the setup guide
-          </Button>
+          <div className="flex flex-wrap gap-2.5">
+            <Button asChild>
+              <a href="/">Connect an AI</a>
+            </Button>
+            <Button variant="outline" onClick={() => changePane("guide")}>
+              Setup guide
+            </Button>
+          </div>
         </EmptyState>
       </section>
     );

@@ -335,7 +335,7 @@ export function describeBlocks(
     explanation +
     (policy?.temporary
       ? " Full Terminal access requires a signed-in connection."
-      : " The person can switch this connection to full Terminal access in the dashboard.");
+      : " Full Terminal access requires approval on the machine.");
   const runtimeStderr = SandboxManager.annotateStderrWithSandboxFailures(
     commandId,
     stderr

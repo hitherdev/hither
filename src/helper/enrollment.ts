@@ -40,7 +40,14 @@ import { askSharing, describeSharing, sharingForm } from "./sharing";
 import { baseUrl, configPath, readConfig, saveConfig, stringOf } from "./state";
 import type { Config } from "./state";
 
-export async function enroll(code: string, gui = false): Promise<void> {
+function normalizeSetupCode(value: string, prefix: "C" | "E"): string {
+  const trimmed = value.trim();
+  const match = new RegExp(`^${prefix}-([A-Fa-f0-9]{12})$`, "i").exec(trimmed);
+  return match?.[1] ?? trimmed;
+}
+
+export async function enroll(rawCode: string, gui = false): Promise<void> {
+  const code = normalizeSetupCode(rawCode, "E");
   const { existing, url } = await enrollmentContext();
   const pending = await api("/api/enrollment/inspect", null, { code }, url);
   if (existing && existing.url !== url) {
@@ -121,7 +128,8 @@ async function pairedMachine(): Promise<Config | null> {
   return existing;
 }
 
-export async function pair(code: string, gui = false): Promise<void> {
+export async function pair(rawCode: string, gui = false): Promise<void> {
+  const code = normalizeSetupCode(rawCode, "C");
   if (!code) {
     throw new Error("pairing_code_required");
   }
@@ -270,7 +278,7 @@ async function printMacDesktopPrivacyHint(desktop: boolean): Promise<void> {
     }
     const titles = missing.map((row) => row.title).join(" and ");
     console.log(
-      `Desktop control still needs macOS ${titles} permission. Open System Settings > Privacy & Security, or use Privacy permissions in the Hither menu bar icon; Hither detects the change automatically without restarting. Run hither doctor to verify.`
+      `Desktop control still needs macOS ${titles} permission. Open System Settings > Privacy & Security, or open Needs attention in the Hither window; Hither detects the change automatically without restarting. Run hither doctor to verify.`
     );
   } catch {
     /* Non-blocking hint only. */

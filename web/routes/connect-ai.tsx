@@ -102,6 +102,13 @@ function ConnectAI() {
   );
 }
 
+function primaryActionLabel(setup: AppSetup): string | null {
+  if (setup.launch) {
+    return setup.launch.label;
+  }
+  return setup.plugin ? "Copy plugin command" : null;
+}
+
 function AppInstructions({
   app,
   setup,
@@ -111,6 +118,7 @@ function AppInstructions({
   setup: AppSetup;
   url: string;
 }) {
+  const primaryLabel = primaryActionLabel(setup);
   const prompt =
     setup.prompt ??
     (setup.command && installPrompt(setup.command, setup.afterAdd));
@@ -125,9 +133,9 @@ function AppInstructions({
       </h2>
       <p className={installGap}>{setup.step}</p>
       <div className={appButtons}>
-        {setup.launch && (
+        {primaryLabel && (
           <McpHandoffAction
-            label={setup.launch.label}
+            label={primaryLabel}
             handoff={appHandoff(app, setup, url, "connect_ai")}
             variant="default"
           />
@@ -136,7 +144,7 @@ function AppInstructions({
           <McpCopyAction
             label="Copy setup message"
             value={prompt}
-            variant={setup.launch ? "outline" : "default"}
+            variant={primaryLabel ? "outline" : "default"}
             selection={appSelection(app, "connect_ai", "copy_setup")}
           />
         )}
@@ -163,6 +171,12 @@ function AppInstructions({
       <p className={`${installGap} wrap-anywhere`}>
         <code>{url}</code>
       </p>
+      {setup.plugin && (
+        <p className={`${installGap} text-muted-foreground text-[0.875rem]`}>
+          Plugin (adds server and skill): <code>{setup.plugin.command}</code>.{" "}
+          {setup.plugin.next}
+        </p>
+      )}
       {setup.command && <ManualSetup app={app} command={setup.command} />}
       <p className={installGap}>
         <a href={`/docs/apps#${setup.section}`}>Full setup guide</a>

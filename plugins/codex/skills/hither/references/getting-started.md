@@ -6,13 +6,13 @@ For people who want an AI agent to work on their laptop, desktop or server.
 
 ## Add Hither to your AI app
 
-Add `https://hither.dev/mcp` to your app as an MCP server. Coding agents can usually do this themselves. In a chat app, use the one-click setup for your app on [the home page](https://hither.dev), or follow [apps](apps.md) for Claude, ChatGPT, Gemini, Claude Code, Codex, Cursor, Poke and others. When the app asks, sign in, or choose **Continue without an account** to try it for 24 hours.
+Pick your app under **Connect an AI** on [the home page](https://hither.dev) (or open [all apps](https://hither.dev/connect-ai)) for one-click setup. Coding agents can add `https://hither.dev/mcp` themselves using [apps](apps.md). When sign-in opens, sign in to keep access, or choose **Continue without an account** to try it for 24 hours.
 
 ## Connect the machine
 
 1. Ask your agent: "Connect my machine with Hither."
 2. Open the link it gives you on the machine it should use. Chatting from your phone? It can email you the link.
-3. Choose what the agent can use: Files, Terminal, Browser (beta), Desktop (beta) or MCP servers.
+3. Pick an access level or choose custom permissions: Files, Terminal, Browser (beta), MCP servers or Desktop (beta).
 4. Choose **Open in Hither**. If you don't have Hither yet, the page shows how to install it: a disk image on Mac, one command on Windows and Linux.
 5. Review the request in the helper window and approve only the access you want to give. Over SSH or without a desktop, use the terminal prompts.
 
@@ -35,17 +35,17 @@ With an account, access lasts until you remove it. Without one:
 1. Your agent can link itself to your account. Ask it, and it gives you a sign-in link. Open it and confirm.
 2. Ask the agent to keep its access. Your machine asks you; choose **Allow**.
 
-You can also keep a connection from the Hither icon in your menu bar or tray, or with `hither extend` on the machine.
+You can also keep a connection from **Needs attention** → **Allow lasting access** in the Hither window, or with `hither extend CONNECTION_ID` on the machine (run `hither extend` to list connection IDs).
 
 ## Manage access
 
 The [dashboard](https://hither.dev/dashboard?pane=devices) shows every machine and agent on your account. Choose **Add a computer** to bring one in. The dashboard can lower an agent's access, or restore it up to what you approved on the machine; anything more is approved on the machine.
 
-When you add a computer, or approve a setup link from an agent signed in to your account (never a guest or temporary link), the machine also asks what your account may give other agents without another visit. From a setup link it offers no more than the access you just approved. Say yes only to what you'd share. When an app you sign in to with that account asks for Hither, its Connect screen then lists that machine; check it and choose the same or less. If the app already signed in to Hither, choose **Choose machines at next sign-in** for it in the dashboard, then reconnect it to see the Connect screen again; its current access stays. To see, lower or stop this later, run `hither sharing`, `hither sharing change` or `hither sharing stop` on the machine. Stopping ends every connection made this way; agents you approved on the machine keep theirs.
+When you add a computer, or approve a setup link from an agent signed in to your account on a machine that doesn't have account sharing on yet (never a guest or temporary link), the machine also asks what your account may give other agents without another visit. From a setup link it offers no more than the access you just approved. Say yes only to what you'd share. When an app you sign in to with that account asks for Hither, its Connect screen then lists that machine; check it and choose the same or less. If the app already signed in to Hither, choose **Choose machines at next sign-in** for it in the dashboard, then reconnect it to see the Connect screen again; its current access stays. To see, lower or stop this later, run `hither sharing`, `hither sharing change` or `hither sharing stop` on the machine. Stopping ends every connection made this way; agents you approved on the machine keep theirs.
 
 ## Stop access
 
-**Remove** in the Hither icon's menu stops one agent. `hither revoke` on the machine stops all of them. [More ways to stop access](security.md#stop-access).
+**Remove access…** for that agent in the Hither window stops one agent. `hither revoke` on the machine stops all of them. [More ways to stop access](security.md#stop-access).
 
 ## Updates
 

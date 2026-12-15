@@ -7,16 +7,18 @@
     {
       "name": "hither",
       "source": "./plugins/claude-code",
-      "description": "Your AI, on your computer, anywhere.",
+      "description": "Your AI, on your machine, anywhere.",
       "homepage": "https://hither.dev",
       "license": "AGPL-3.0-only",
       "keywords": [
         "hither",
         "mcp",
-        "remote-computer",
+        "remote-machine",
         "files",
         "terminal",
-        "browser"
+        "browser",
+        "desktop",
+        "local-mcp"
       ],
       "author": {
         "name": "hither"
@@ -25,8 +27,8 @@
     }
   ],
   "$schema": "https://code.claude.com/schemas/marketplace.json",
-  "description": "Your AI, on your computer, anywhere.",
+  "description": "Your AI, on your machine, anywhere.",
   "metadata": {
-    "description": "Your AI, on your computer, anywhere."
+    "description": "Your AI, on your machine, anywhere."
   }
 }

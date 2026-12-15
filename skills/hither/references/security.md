@@ -22,9 +22,9 @@ Until access ends, the agent works as your user on that machine, within the perm
 | Terminal | Run commands and keep sessions open | Sandboxed unless you choose full access |
 | Browser (beta) | Use a separate browser that Hither runs, with any sign-ins you [copied into it](browser-sessions.md) | Never touches your everyday browser |
 | Desktop (beta) | See the screen and use any app. Its own cursor shows you what it's doing, and yours stays free. | Off unless you say yes on the machine. Lasting connections only. |
-| MCP servers | Use MCP servers you set up for Claude, Codex, Cursor or Windsurf | Off unless you say yes on the machine. Lasting connections only. |
+| MCP servers | Use MCP servers you set up for Claude Code, Claude, Codex, Cursor or Windsurf | Off unless you say yes on the machine. Lasting connections only. |
 
-Terminal can reach what the other permissions cover. With Terminal on, an agent can read and change files through commands even when Files is off, within what the sandbox allows. Choose Terminal with that in mind.
+With full Terminal on, an agent can read and change files through commands even when Files is off. Sandboxed Terminal still respects your home folder's Files rules and default blocks. Choose Terminal with that in mind.
 
 The Terminal sandbox doesn't apply to Desktop or MCP servers. They act with your full user access, so turn them on only for agents you trust.
 
@@ -36,17 +36,17 @@ Anyone signed in to the account can then connect agents within that limit. Keep 
 
 ## The Terminal sandbox
 
-By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). They read and change files only where Files allows, plus the temp folder, and can reach the internet. They can't modify shell startup files or reach your local network.
+By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). Inside your home folder they read and change files only where Files allows, plus the temp folder, and can reach the internet. System paths outside your home folder stay readable so commands can run. Commands can't modify shell startup files or reach your local network.
 
-Whatever you allow, file tools and sandboxed commands never open `.env` files, SSH keys, cloud and Git credentials, browser data, Claude/Codex credential folders or Hither's own files. Templates named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` stay readable. On Linux, sandboxed commands may still read `.env` files deep in your home folder outside the folder they run in. Secrets stored elsewhere may still be readable. When the sandbox blocks something, the agent sees what was refused and should tell you.
+Whatever you allow, file tools and sandboxed commands never open `.env` files, SSH keys, cloud and Git credentials, macOS/Linux browser data, Claude/Codex credential folders or Hither's own files. Templates named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` stay readable. On Linux, sandboxed commands may still read `.env` files deep in your home folder outside the folder they run in. On Windows, browser data is not default-blocked yet. Secrets stored elsewhere may still be readable. When the sandbox blocks something, the agent sees what was refused and should tell you.
 
 Full access lifts those limits for one lasting connection. The machine asks you separately, and the answer defaults to No. You can turn it off later in the dashboard; turning it on again past what you approved needs the machine. Windows has no sandbox yet, so there it asks whether to allow Terminal at all.
 
 ## Privacy
 
-Hither can't see your prompts or conversation with the agent. We keep analytics on which tool ran, not what it touched or what its arguments were, so we can improve the product. Commands, file names and file contents aren't part of them.
+Hither can't see your prompts or conversation with the agent. Analytics record which tool ran, outcome, duration, known error codes, platform and connection milestones, never commands, file names, arguments or contents.
 
-Calls are encrypted in transit, but not end to end: Hither's service relays each call, so it can read the call and its result as they pass through. Queued work and file transfers wait on the service until they're done. We store them encrypted at rest and delete them once they're done.
+Calls are encrypted in transit, but not end to end: Hither's service relays each call, so it can read the call and its result as they pass through. Queued work and file transfers wait on the service until finished or expired (job results stay 1 hour, or 24 hours for queued commands; staged transfers stay up to 1 hour). They rely on Cloudflare storage encryption at rest and expire automatically.
 
 That leaves us little to go on when something breaks. If you report a bug or send feedback, tell us what you were trying to do.
 
@@ -54,11 +54,11 @@ That leaves us little to go on when something breaks. If you report a bug or sen
 
 | To stop | Do this |
 | --- | --- |
-| One connection | **Disconnect** on its setup page |
-| One agent on this machine | **Remove** in the Hither icon's menu |
-| An agent on your account | Remove it in the [dashboard]({{origin}}/dashboard) |
+| One connection | **Disconnect** on its setup page (or **Cancel request** while pending) |
+| One agent on this machine | **Remove access…** for that agent in the Hither window |
+| An agent on your account | **Disconnect agent** in the [dashboard]({{origin}}/dashboard) |
 | Agents your account connected without a visit | `hither sharing stop` on the machine |
 | Every agent on this machine | `hither revoke` on the machine |
-| One running command | **Sessions** in the Hither icon's menu, or `hither sessions kill ID` |
+| One running command | **Stop command** under **Running commands** in the Hither window, or `hither sessions kill ID` |
 
 Stopping blocks new work at once. It can't undo work already done, and a command already running may still finish. Closing the setup page stops nothing.

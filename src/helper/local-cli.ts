@@ -313,7 +313,7 @@ async function browserCommand(
     const approved = await withInteraction(
       async () =>
         await confirm(
-          `Copy cookies, history and bookmarks from ${consentLabel(value)}${profile ? ` / ${consentLabel(profile)}` : ""} into a separate agent browser profile? Agents can act with these sign-ins. Passwords, tabs and local storage are not copied. Close the source browser first.`
+          `Copy cookies, history and bookmarks from ${consentLabel(value)}${profile ? ` / ${consentLabel(profile)}` : ""} into a separate agent browser profile? Agents can act with these sign-ins. Passwords, tabs and local storage are not copied. On Windows, quit the source browser if it locks its files.`
         )
     );
     if (!approved) {
