@@ -10,6 +10,7 @@ export function callId(deviceId: string, requestId: string): string {
 }
 
 const uuidLength = 36;
+const uuid = z.uuid();
 
 export function parseCallId(
   id: string
@@ -18,7 +19,7 @@ export function parseCallId(
   const requestId = id.slice(uuidLength + 1);
   if (
     id[uuidLength] !== "." ||
-    !z.uuid().safeParse(deviceId).success ||
+    !uuid.safeParse(deviceId).success ||
     requestId.length < 1 ||
     requestId.length > 100
   ) {
@@ -32,8 +33,6 @@ export const callHandle = z
   .max(uuidLength + 101)
   .regex(/^[0-9a-f-]{36}\.\S+$/i)
   .refine((id) => parseCallId(id) !== null);
-
-const uuid = z.uuid();
 
 /**
  * A transfer's ID is the call ID of the request that started it, with a UUID

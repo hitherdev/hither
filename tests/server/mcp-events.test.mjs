@@ -242,6 +242,18 @@ test("legacy 2025-06-18 non-leak, modern server/discover, Mcp-Name -32020, and a
     ["job.settled", "transfer.settled", "connection.changed"]
   );
   assert.deepEqual(listRes.body.result.events[0].delivery, ["poll", "webhook"]);
+  const handles = {
+    "job.settled": "jobId",
+    "transfer.settled": "transferHandle",
+    "connection.changed": "connectionId",
+  };
+  for (const { name, payloadSchema } of listRes.body.result.events) {
+    assert.equal(payloadSchema?.type, "object", `${name} describes its data`);
+    const handle = handles[name];
+    assert.ok(payloadSchema.required.includes(handle));
+    assert.equal(payloadSchema.properties[handle].type, "string");
+    assert.equal(payloadSchema.properties.status.type, "string");
+  }
   assert.equal(
     db
       .prepare("SELECT last_seen_at FROM agents WHERE id = ?")
@@ -281,6 +293,67 @@ test("legacy 2025-06-18 non-leak, modern server/discover, Mcp-Name -32020, and a
     1000,
     "events/poll must skip syncMcpAgent D1 writes"
   );
+
+  // 5b. A request carrying unchanged client info writes the agent's identity
+  //     at most once a minute; a stale last-seen or changed name still writes.
+  const discoverAs = async (name) =>
+    await backend(`${origin}/mcp`, {
+      method: "POST",
+      headers: modernHeaders(agent.token, "server/discover", {}),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "server/discover",
+        params: {
+          _meta: {
+            ...modernEnvelope,
+            "io.modelcontextprotocol/clientInfo": { name, version: "1.2.3" },
+          },
+        },
+      }),
+    });
+  const seen = db.prepare(
+    "SELECT client_name, client_version, last_seen_at FROM agents WHERE id = ?"
+  );
+  const agentWrites = [];
+  const prepareStatement = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (query) => {
+    if (/^update "agents"/i.test(query)) {
+      agentWrites.push(query);
+    }
+    return prepareStatement(query);
+  };
+  try {
+    assert.equal((await discoverAs("Fixture")).status, 200);
+    const first = seen.get(agent.agentId);
+    assert.equal(first.client_name, "Fixture");
+    assert.equal(first.client_version, "1.2.3");
+    assert.ok(first.last_seen_at > 1000);
+    agentWrites.length = 0;
+    assert.equal((await discoverAs("Fixture")).status, 200);
+    assert.deepEqual(
+      agentWrites,
+      [],
+      "Unchanged client info within the window skips the identity write"
+    );
+    db.prepare("UPDATE agents SET last_seen_at = ? WHERE id = ?").run(
+      Date.now() - 120_000,
+      agent.agentId
+    );
+    await discoverAs("Fixture");
+    assert.ok(
+      seen.get(agent.agentId).last_seen_at > Date.now() - 60_000,
+      "A stale last-seen time is refreshed"
+    );
+    await discoverAs("Renamed");
+    assert.equal(
+      seen.get(agent.agentId).client_name,
+      "Renamed",
+      "A changed client name is written at once"
+    );
+  } finally {
+    env.DB.prepare = prepareStatement;
+  }
 
   // 6. Anonymous agent gets poll-only in events/list and -32024 on events/subscribe.
   const guest = await helpers.anonymous("Guest Bot");
@@ -552,6 +625,107 @@ test("generation race (unsubscribe + re-subscribe mid-POST) and revokeAgent duri
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("a 100-machine filter fits the bind limit; polls hide expired events without deleting them", async () => {
+  const fixture = await workerFixture({ manualEventAlarms: true });
+  const { db, env, fetch: backend } = fixture;
+  env.BETTER_AUTH_URL = origin;
+  env.DEVICES = {
+    getByName: () => ({
+      connected: async () => true,
+      revokeSessions: async () => {},
+      connectionExtended: async () => {},
+    }),
+  };
+  const helpers = agentFixture(fixture, origin);
+  const { agent, deviceId, connectionId } = await setupAccountWithDevice(
+    fixture,
+    helpers
+  );
+  const machines = [{ deviceId, connectionId }];
+  const access = '{"read":"all"}';
+  for (let index = 1; index < 100; index += 1) {
+    const machine = { deviceId: randomUUID(), connectionId: randomUUID() };
+    db.prepare(
+      "INSERT INTO devices(id,name,token_hash,protocol) VALUES (?,'fixture',?,1)"
+    ).run(machine.deviceId, randomUUID());
+    db.prepare(
+      "INSERT INTO connections(id,agent_id,device_id,status,created_at,approved_at,requested_permissions,permissions) VALUES(?,?,?,'active',0,0,?,?)"
+    ).run(
+      machine.connectionId,
+      agent.agentId,
+      machine.deviceId,
+      access,
+      access
+    );
+    machines.push(machine);
+  }
+  const agentDo = env.AGENT_EVENTS.getByName(agent.agentId);
+  const now = Date.now();
+  for (const [index, machine] of machines.entries()) {
+    await agentDo.emit({
+      eventKey: `job.settled:${machine.deviceId}.job`,
+      type: "job.settled",
+      connectionId: machine.connectionId,
+      deviceId: machine.deviceId,
+      occurredAt: index === 0 ? now : now + index,
+      data: {
+        deviceId: machine.deviceId,
+        jobId: `${machine.deviceId}.job`,
+        operation: "files.read",
+        status: "completed",
+        errorCode: null,
+      },
+    });
+  }
+  const filter = { deviceIds: machines.map((machine) => machine.deviceId) };
+  const first = await mcpModern(backend, agent.token, "events/poll", {
+    name: "job.settled",
+    arguments: filter,
+    cursor: null,
+    maxAgeMs: 86_400_000,
+    maxEvents: 100,
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.result.events.length, 100);
+  const oldest = first.body.result.events[0];
+  assert.equal(oldest.data.deviceId, deviceId);
+
+  // The oldest event passes retention while nothing wakes the stream.
+  const stored = () =>
+    agentDo.__sqlite.prepare("SELECT count(*) AS n FROM events").get().n;
+  agentDo.__sqlite
+    .prepare("UPDATE events SET occurred_at = ? WHERE event_id = ?")
+    .run(now - 86_400_000 - 60_000, oldest.eventId);
+  const kept = stored();
+  const replay = await mcpModern(backend, agent.token, "events/poll", {
+    name: "job.settled",
+    arguments: filter,
+    cursor: null,
+    maxAgeMs: 86_400_000,
+    maxEvents: 100,
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(
+    replay.body.result.events.length,
+    99,
+    "expired events are hidden"
+  );
+  assert.ok(
+    replay.body.result.events.every((event) => event.eventId !== oldest.eventId)
+  );
+  const resumed = await mcpModern(backend, agent.token, "events/poll", {
+    name: "job.settled",
+    arguments: filter,
+    cursor: oldest.cursor.replace(/\d+$/, (seq) => String(Number(seq) - 1)),
+    maxEvents: 100,
+  });
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal(resumed.body.result.events.length, 99);
+  assert.equal(stored(), kept, "polls never delete");
+  await agentDo.alarm();
+  assert.equal(stored(), kept - 1, "the alarm prunes what expired");
 });
 
 test("connection.ended suppresses queued retries and poll replays without affecting other connections", async () => {

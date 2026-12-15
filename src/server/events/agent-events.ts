@@ -159,21 +159,34 @@ function storedFilter(argsJson: string): EventFilter {
   return parsed.deviceIds ? { deviceIds: parsed.deviceIds } : {};
 }
 
-/** Events of one type after `afterSeq`, through the `events_type_seq` index. */
+/**
+ * Events of one type after `afterSeq`, through the `events_type_seq` index.
+ * Machine IDs bind as one JSON array: SQLite on Cloudflare allows only 100
+ * bound parameters, and a filter may name 100 machines.
+ */
 function eventsOfType(
   name: string,
   filter: EventFilter,
   afterSeq: number,
-  throughSeq?: number
+  throughSeq?: number,
+  visibleAfter?: number
 ) {
   return and(
     eq(storedEvents.type, name),
     gt(storedEvents.seq, afterSeq),
     throughSeq === undefined ? undefined : lte(storedEvents.seq, throughSeq),
+    visibleAfter === undefined
+      ? undefined
+      : gt(storedEvents.occurred_at, visibleAfter),
     filter.deviceIds
-      ? inArray(storedEvents.device_id, filter.deviceIds)
+      ? sql`${storedEvents.device_id} IN (SELECT value FROM json_each(${JSON.stringify(filter.deviceIds)}))`
       : undefined
   );
+}
+
+/** Events at or before this time are past retention, pruned or not. */
+function retentionCutoff(now: number): number {
+  return now - eventRetentionMs;
 }
 
 function grantedTtlMs(ttlMs: number | null | undefined): number {
@@ -336,8 +349,13 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
     return this.env.BETTER_AUTH_URL ?? "https://hither.dev";
   }
 
+  /**
+   * Deletes what retention no longer keeps. Appends enforce the count bound;
+   * the alarm, due when the oldest event expires, clears an idle stream.
+   * Polls skip this and hide expired rows themselves.
+   */
   private pruneRetention(now: number): void {
-    const cutoff = now - eventRetentionMs;
+    const cutoff = retentionCutoff(now);
     this.db
       .delete(eventSubscriptions)
       .where(lte(eventSubscriptions.expires_at, now))
@@ -358,10 +376,16 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
       .run();
   }
 
-  private oldestKeptSeq(): number | null {
+  /** The oldest retained event; with `now`, ignoring any not yet pruned. */
+  private oldestKeptSeq(now?: number): number | null {
     const row = this.db
       .select({ seq: sql<number | null>`min(${storedEvents.seq})` })
       .from(storedEvents)
+      .where(
+        now === undefined
+          ? undefined
+          : gt(storedEvents.occurred_at, retentionCutoff(now))
+      )
       .get();
     return row?.seq ?? null;
   }
@@ -449,7 +473,12 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
     const first = this.db
       .select({ seq: storedEvents.seq })
       .from(storedEvents)
-      .where(sql`${storedEvents.occurred_at} >= ${since}`)
+      .where(
+        and(
+          sql`${storedEvents.occurred_at} >= ${since}`,
+          gt(storedEvents.occurred_at, retentionCutoff(now))
+        )
+      )
       .orderBy(asc(storedEvents.seq))
       .limit(1)
       .get();
@@ -465,9 +494,10 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
   private resolveParsedCursor(
     parsed: { epoch: string; seq: number },
     epoch: string,
-    tip: number
+    tip: number,
+    now: number
   ) {
-    const oldest = this.oldestKeptSeq();
+    const oldest = this.oldestKeptSeq(now);
     const earliestBefore = oldest === null ? tip : oldest - 1;
     if (parsed.epoch !== epoch) {
       return {
@@ -524,7 +554,7 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
         error: { code: -32_602, message: "Cursor ahead of stream" },
       };
     }
-    return this.resolveParsedCursor(parsed, meta.epoch, meta.next_seq);
+    return this.resolveParsedCursor(parsed, meta.epoch, meta.next_seq, now);
   }
 
   /**
@@ -534,7 +564,6 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
   async poll(request: PollRequest): Promise<PollResponse> {
     const now = Date.now();
     const snapshot = this.db.transaction(() => {
-      this.pruneRetention(now);
       const resolved = this.resolveStartCursor(
         request.cursor,
         request.maxAgeMs,
@@ -546,7 +575,15 @@ export class AgentEvents extends DurableObject<WorkerEnv> {
       const rows = this.db
         .select()
         .from(storedEvents)
-        .where(eventsOfType(request.name, request.filter, resolved.startSeq))
+        .where(
+          eventsOfType(
+            request.name,
+            request.filter,
+            resolved.startSeq,
+            undefined,
+            retentionCutoff(now)
+          )
+        )
         .orderBy(asc(storedEvents.seq))
         .all();
       return { ...resolved, rows };

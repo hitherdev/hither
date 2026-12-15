@@ -102,7 +102,8 @@ class DirectoryWalk {
     ) {
       return "truncated";
     }
-    if (this.results >= Number(this.args.limit ?? 1000)) {
+    // A full final page has no continuation.
+    if (this.stack.length && this.results >= Number(this.args.limit ?? 1000)) {
       return "partial";
     }
     return null;

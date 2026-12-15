@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { operations } from "../shared/operations";
+import { isJournaledCall } from "../shared/operations";
 import type { HelperCall, OperationReply } from "../shared/protocol";
 import { beginWork } from "./activity";
 import { ResultJournal, pastDeadline } from "./journal";
@@ -80,9 +80,7 @@ async function execute(
   config: Config
 ): Promise<OperationReply> {
   const refused = { id: call.id, ok: false, error: "deadline_expired" };
-  const journaled = Object.entries(operations).some(
-    ([name, definition]) => name === call.operation && !definition.readOnly
-  );
+  const journaled = isJournaledCall(call.operation, call.args);
   // Mutating calls record the refusal so resolve can report it.
   const admitted = journaled
     ? (await journal.receive(call)) === "running"

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { permissionsSchema } from "./permissions";
 import type { Permissions } from "./permissions";
 
-export const helperProtocolVersion = 16;
+export const helperProtocolVersion = 18;
 
 export const sessionPoliciesSchema = z.object({
   policies: z.array(

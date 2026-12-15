@@ -6,7 +6,8 @@ import { defined } from "../shared/backend-shortcut";
 import type { BackendShortcut } from "../shared/backend-shortcut";
 import { browserShortcuts } from "../shared/browser-backend";
 import { desktopShortcuts } from "../shared/desktop-backend";
-import { operations } from "../shared/operations";
+import { parseCallId } from "../shared/handle";
+import { operations, isReadOnlyCall } from "../shared/operations";
 import type { Operation } from "../shared/operations";
 import {
   invoke,
@@ -51,6 +52,7 @@ const operationActions: Record<string, Record<string, Operation>> = {
   files_write: { write: "files.write", edit: "files.edit" },
   terminal: {
     exec: "shell.exec",
+    read: "shell.read",
     write: "shell.write",
     kill: "shell.kill",
     list: "shell.list",
@@ -65,11 +67,51 @@ const operationActions: Record<string, Record<string, Operation>> = {
   desktop: { call: "desktop.call" },
   local_mcp: { servers: "mcp.servers", tools: "mcp.tools", call: "mcp.call" },
 };
+// A hint for the token query only. The SDK validates the action and
+// resolveCallDevice independently checks its actual machine before use.
+const machineRequest = z.object({
+  method: z.literal("tools/call"),
+  params: z.object({
+    name: z.string(),
+    arguments: z
+      .object({
+        action: z.string().optional(),
+        deviceId: z.uuid().optional(),
+        sessionId: z.string().optional(),
+        transferId: z.string().optional(),
+        args: z.object({ sessionId: z.string().optional() }).optional(),
+      })
+      .optional(),
+  }),
+});
+
+export function machineTarget(body: unknown) {
+  const request = machineRequest.safeParse(body);
+  if (!request.success) {
+    return;
+  }
+  const { name, arguments: args = {} } = request.data.params;
+  if (name === "jobs") {
+    if (args.action === "queue" || args.action === "resolve") {
+      return targetFrom(args.deviceId, args.args?.sessionId);
+    }
+  } else if (Object.hasOwn(operationActions, name)) {
+    return targetFrom(args.deviceId, args.sessionId ?? args.transferId);
+  }
+}
+
+function targetFrom(deviceId?: string, handle?: string) {
+  return {
+    deviceId: deviceId ?? (handle ? parseCallId(handle)?.deviceId : undefined),
+  };
+}
+
 /** MCP-only actions that stand for one `call` on the bundled backend. REST keeps `browser.call` and `desktop.call`. */
 const shortcutActions: Record<string, Record<string, BackendShortcut>> = {
   browser: browserShortcuts,
   desktop: desktopShortcuts,
 };
+const readWaitMs = 15_000;
 const defaultActions: Record<string, string> = {
   files_read: "read",
   terminal: "exec",
@@ -87,7 +129,7 @@ const descriptions: Record<string, string> = {
   files_write:
     "Change files on the computer. `write` replaces a file (UTF-8, or base64 for binary, up to 1 MB). `edit` applies `edits` (`oldText` → `newText`, in order); each must match once unless `replaceAll`, and nothing is written if one fails. `expectedMtime` refuses if the file changed. Both return the change, so don't re-read to check.",
   terminal:
-    "Run commands on the computer. `exec` runs `command` and waits up to `yieldMs` (default 5 s, max 20 s) for `status: completed`, `exitCode` and output, or returns a `sessionId`, which names its computer, so omit `deviceId`. `write` sends it `input`, or empty `input` to read new output, waiting up to `yieldMs` (default 1 s, max 20 s). `waitingForInput: true` means the output ends in a prompt. Sessions are pipes, not a terminal; start REPLs in interactive mode (`node -i`, `python3 -i`). `kill` stops it. `list` shows sessions. Commands are sandboxed unless the person approved full access; a refusal says what was blocked and is final.",
+    "Run commands on the computer. `exec` runs `command`, waiting up to `yieldMs` (default 5 s) to finish, or returns a `sessionId` naming its computer (omit `deviceId`). `read` returns output after `cursor`, waiting up to `waitMs` (default 15 s); `more: true` means read again. `write` sends `input`; end with a newline to submit. `waitingForInput: true`: a prompt is showing. Sessions are pipes: start REPLs interactively (`node -i`, `python3 -i`). `kill` stops one; `list` shows them. Commands are sandboxed unless the person approved full access; a sandbox refusal is final.",
   transfer:
     "Move files too big for files_read/files_write. `download` returns a short-lived `downloadUrl` for the person or your download tool. `upload` takes the file's `size` and destination `path` and returns part upload links; once complete it is written to `path`. Both queue while the computer is offline or busy, so don't use jobs. `status` and `cancel` take its transferId, which names its computer, so omit `deviceId`.",
   local_mcp:
@@ -108,18 +150,33 @@ const resolveInput = z
     requestId: z.string().min(1).max(100),
   })
   .strict();
+interface ToolRequest {
+  env: Env;
+  actor: Actor;
+  origin: string;
+}
 interface Action {
   schema: z.ZodObject;
-  run: (input: Record<string, unknown>, ctx: ServerContext) => Promise<unknown>;
+  run: (
+    name: string,
+    input: Record<string, unknown>,
+    request: ToolRequest,
+    ctx: ServerContext
+  ) => Promise<unknown>;
 }
 type Actions = Record<string, Action>;
 function action<S extends z.ZodObject>(
   schema: S,
-  run: (input: z.output<S>, ctx: ServerContext) => Promise<unknown>
+  run: (
+    input: z.output<S>,
+    request: ToolRequest,
+    ctx: ServerContext
+  ) => Promise<unknown>
 ): Action {
   return {
     schema,
-    run: async (input, ctx) => await run(schema.parse(input), ctx),
+    run: async (name, input, request, ctx) =>
+      await run(parseAction(name, schema, input), request, ctx),
   };
 }
 function issueFields(issue: z.core.$ZodIssue): string[] {
@@ -128,12 +185,12 @@ function issueFields(issue: z.core.$ZodIssue): string[] {
   }
   return "keys" in issue ? issue.keys : ["arguments"];
 }
-function parseAction(
+function parseAction<S extends z.ZodObject>(
   name: string,
-  definition: Action,
+  schema: S,
   input: Record<string, unknown>
 ) {
-  const parsed = definition.schema.safeParse(input);
+  const parsed = schema.safeParse(input);
   if (!parsed.success) {
     const [issue] = parsed.error.issues;
     const field =
@@ -157,13 +214,7 @@ function toolMeta(name: string) {
   const card = cardMeta(name);
   return name === "devices" ? { ...card, "anthropic/alwaysLoad": true } : card;
 }
-function registerGroup(
-  server: McpServer,
-  name: string,
-  actions: Actions,
-  defaultAction?: string,
-  env?: Env
-) {
+function group(name: string, actions: Actions, defaultAction?: string) {
   const fields: Record<string, z.ZodType> = {};
   for (const definition of Object.values(actions)) {
     for (const [key, value] of Object.entries(definition.schema.shape)) {
@@ -177,13 +228,31 @@ function registerGroup(
   fields.action = defaultAction
     ? z.enum(names).default(defaultAction)
     : z.enum(names);
+  return {
+    name,
+    actions,
+    defaultAction,
+    inputSchema: z.object(fields).strict(),
+    meta: toolMeta(name),
+  };
+}
+
+function registerGroup(
+  server: McpServer,
+  request: ToolRequest,
+  { name, actions, defaultAction, inputSchema, meta }: ReturnType<typeof group>
+) {
+  // Job cards already have their status. Fetch extra presentation data
+  // only for connections and transfers.
+  const cardEnv =
+    name === "devices" || name === "transfer" ? request.env : undefined;
   const tool = server.registerTool(
     name,
     {
       title: name === "desktop" ? "Control desktop apps" : name,
-      ...(toolMeta(name) ? { _meta: toolMeta(name) } : {}),
+      ...(meta ? { _meta: meta } : {}),
       description: descriptions[name],
-      inputSchema: z.object(fields).strict(),
+      inputSchema,
       annotations: {
         readOnlyHint: name === "files_read",
         destructiveHint: !["devices", "files_read", "help"].includes(name),
@@ -203,93 +272,85 @@ function registerGroup(
             next: `Fix the arguments: ${name} needs action.`,
           });
         }
-        return await definition.run(
-          parseAction(`${name} ${selected}`, definition, args),
-          ctx
-        );
-      }, env)
+        return await definition.run(`${name} ${selected}`, args, request, ctx);
+      }, cardEnv)
   );
   if (name === "jobs") {
     tool.execution = { taskSupport: "optional" };
   }
 }
-function operationSchema(
-  operation: Operation
-): z.ZodObject<Record<string, z.ZodType>> {
-  return z
-    .object({ ...operations[operation].schema.shape, ...shared })
-    .strict();
+interface MachineAction {
+  operation: Operation;
+  schema: z.ZodObject;
+  shortcut?: BackendShortcut;
 }
-function shortcutFor(
-  tool: string,
-  actionName: string
-): BackendShortcut | undefined {
-  const mapping = Object.hasOwn(shortcutActions, tool)
-    ? shortcutActions[tool]
-    : undefined;
-  return mapping && Object.hasOwn(mapping, actionName)
-    ? mapping[actionName]
-    : undefined;
-}
-function shortcutSchema(shortcut: BackendShortcut) {
-  return z.object({ ...shortcut.schema.shape, ...shared }).strict();
-}
-/** Turns a browser or desktop shortcut into the `call` action it stands for. */
-function translateShortcut(
-  tool: string,
-  actionName: string,
-  args: Record<string, unknown>
-) {
-  const shortcut = shortcutFor(tool, actionName);
-  if (!shortcut) {
-    return { actionName, args };
+
+function machineActions(name: string, mapping: Record<string, Operation>) {
+  const actions = new Map<string, MachineAction>();
+  for (const [verb, operation] of Object.entries(mapping)) {
+    actions.set(verb, {
+      operation,
+      schema: z
+        .object({ ...operations[operation].schema.shape, ...shared })
+        .strict(),
+    });
   }
-  const { deviceId, requestId, profile, ...input } = parseAction(
-    `${tool} ${actionName}`,
-    { schema: shortcutSchema(shortcut), run: async () => {} },
-    args
-  );
-  return {
-    actionName: "call",
-    args: defined({
-      ...shortcut.translate(input),
-      profile,
-      deviceId,
-      requestId,
-    }),
-  };
+  for (const [verb, shortcut] of Object.entries(shortcutActions[name] ?? {})) {
+    actions.set(verb, {
+      operation: mapping.call!,
+      shortcut,
+      schema: z.object({ ...shortcut.schema.shape, ...shared }).strict(),
+    });
+  }
+  return actions;
 }
-function operationFor(
+
+const machineTools = new Map(
+  Object.entries(operationActions).map(([name, mapping]) => [
+    name,
+    machineActions(name, mapping),
+  ])
+);
+
+function queuedOperation(
   tool: string,
-  shortcutName: string,
-  shortcutArgs: Record<string, unknown>
+  verb: string,
+  input: Record<string, unknown>
 ) {
-  const { actionName, args } = translateShortcut(
-    tool,
-    shortcutName,
-    shortcutArgs
-  );
-  const mapping = Object.hasOwn(operationActions, tool)
-    ? operationActions[tool]
-    : undefined;
-  const operation =
-    mapping && Object.hasOwn(mapping, actionName)
-      ? mapping[actionName]
-      : undefined;
-  if (!operation) {
+  const definition = machineTools.get(tool)?.get(verb);
+  if (!definition) {
     throw new ApiError(`${tool}: action: invalid action`, 400, {
       next: `Fix the arguments: ${tool} needs action.`,
     });
   }
-  const input = parseAction(
-    `${tool} ${actionName}`,
-    { schema: operationSchema(operation), run: async () => {} },
-    args
+  return operationFor(
+    definition,
+    parseAction(`${tool} ${verb}`, definition.schema, input)
   );
+}
+
+function operationFor(
+  { operation, shortcut }: MachineAction,
+  input: Record<string, unknown>
+) {
   const { deviceId, requestId, ...payload } = input;
+  if (shortcut) {
+    const { profile, ...args } = payload;
+    return {
+      operation,
+      args: defined({ ...shortcut.translate(args), profile }),
+      deviceId,
+      requestId,
+    };
+  }
+  // An agent following a session waits for its output instead of polling.
+  if (operation === "shell.read" && payload.waitMs === undefined) {
+    payload.waitMs = readWaitMs;
+  }
   return { operation, args: payload, deviceId, requestId };
 }
 function computerCallError(
+  call: ReturnType<typeof operationFor>,
   code: string,
   status: number,
   requestId: string,
@@ -302,7 +363,9 @@ function computerCallError(
     deviceId,
     ...(code === "outcome_unknown"
       ? {
-          next: `Call jobs with ${JSON.stringify({ action: "resolve", requestId, deviceId })}.`,
+          next: isReadOnlyCall(call.operation, call.args)
+            ? "The helper keeps no result for this read. Do not retry automatically. Tell the person the result was lost."
+            : `Call jobs with ${JSON.stringify({ action: "resolve", requestId, deviceId })}.`,
         }
       : {}),
   });
@@ -343,6 +406,7 @@ async function callComputer(
   } catch (error) {
     if (error instanceof ApiError) {
       throw computerCallError(
+        call,
         error.message,
         error.status,
         requestId,
@@ -357,28 +421,9 @@ async function runOnComputer(
   env: Env,
   actor: Actor,
   origin: string,
-  name: string,
-  verb: string,
-  input: Record<string, unknown>
+  call: ReturnType<typeof operationFor>
 ) {
-  const call = operationFor(name, verb, input);
-  let reply = await callComputer(env, actor, call, origin);
-  if (
-    call.operation === "files.read" &&
-    reply.error === "regular_file_required"
-  ) {
-    reply = await callComputer(
-      env,
-      actor,
-      {
-        deviceId: call.deviceId,
-        requestId: crypto.randomUUID(),
-        operation: "files.list",
-        args: { path: call.args.path },
-      },
-      origin
-    );
-  }
+  const reply = await callComputer(env, actor, call, origin);
   if (reply.error === "device_offline") {
     return {
       ...reply,
@@ -392,151 +437,174 @@ async function runOnComputer(
   }
   if (!reply.ok) {
     throw computerCallError(
+      call,
       reply.error ?? "operation_failed",
       409,
       reply.requestId,
       reply.deviceId
     );
   }
-  return reply;
+  return call.operation.startsWith("shell.") ? withDrainHint(reply) : reply;
 }
+/** Output past one page stays on the computer until `read` drains it. */
+function withDrainHint<R extends { result?: unknown }>(reply: R): R {
+  const { result } = reply;
+  if (
+    !result ||
+    typeof result !== "object" ||
+    !("more" in result) ||
+    result.more !== true ||
+    !("sessionId" in result) ||
+    !("cursor" in result)
+  ) {
+    return reply;
+  }
+  return {
+    ...reply,
+    next: `More output is buffered. Call terminal with ${JSON.stringify({ action: "read", sessionId: result.sessionId, cursor: result.cursor })}.`,
+  };
+}
+// Schemas and definitions are fixed for the lifetime of a Worker isolate.
+// Handlers receive the authenticated request separately on every call.
+const helpGroup = group("help", {
+  guide: action(guideInput, async ({ topic }, { env, origin }) => ({
+    content: [
+      { type: "text", text: await guideText(env.ASSETS, origin, topic) },
+    ],
+  })),
+  report: action(
+    reportInput,
+    async (input, { env, actor }) => await reportFeedback(env, actor, input)
+  ),
+});
+const machineGroups = Array.from(machineTools, ([name, definitions]) => {
+  const actions: Actions = {};
+  for (const [verb, definition] of definitions) {
+    actions[verb] = action(
+      definition.schema,
+      async (input, { env, actor, origin }) =>
+        await runOnComputer(env, actor, origin, operationFor(definition, input))
+    );
+  }
+  return group(name, actions, defaultActions[name]);
+});
+const deviceGroup = group(
+  "devices",
+  {
+    list: action(
+      z.object({}).strict(),
+      async (_, { env, actor }) => await listDevices(env, actor)
+    ),
+    connect: action(
+      connectInput,
+      async (input, { env, actor, origin }) =>
+        await requestComputer(env, actor, origin, input)
+    ),
+    status: action(
+      z.object({ connectionId: z.uuid() }).strict(),
+      async (input, { env, actor }) =>
+        await statusForAgent(env, actor, input.connectionId)
+    ),
+    email: action(
+      setupEmailInput,
+      async (input, { env, actor, origin }) =>
+        await sendSetupEmail(env, actor, origin, input)
+    ),
+    extend: action(
+      extensionInput,
+      async (input, { env, actor }) => await requestExtension(env, actor, input)
+    ),
+    save_to_account: action(
+      z.object({}).strict(),
+      async (_, { env, actor, origin }) => await claimAgent(env, actor, origin)
+    ),
+  },
+  "list"
+);
+const jobsGroup = group("jobs", {
+  queue: action(
+    z
+      .object({
+        ...shared,
+        // Transfers queue on their own, so they aren't jobs.
+        tool: z.enum(
+          Object.keys(operationActions).filter((name) => name !== "transfer")
+        ),
+        args: z
+          .record(z.string(), z.unknown())
+          .describe("Action fields, including action."),
+        ...waitFields,
+      })
+      .strict(),
+    async (input, { env, actor, origin }) => {
+      const call = queuedOperation(
+        input.tool,
+        String(input.args.action),
+        Object.fromEntries(
+          Object.entries({ ...input.args, deviceId: input.deviceId }).filter(
+            ([key]) => key !== "action"
+          )
+        )
+      );
+      return await queueJob(
+        env,
+        actor,
+        {
+          ...call,
+          expiresInSeconds: input.expiresInSeconds,
+          waitUntil: input.waitUntil,
+          timeZone: input.timeZone,
+          operation: call.operation,
+          args: call.args,
+          requestId: input.requestId ?? crypto.randomUUID(),
+        },
+        origin
+      );
+    }
+  ),
+  wait: action(jobId, async (input, { env, actor }, ctx) => {
+    const job = await waitForJob(
+      env,
+      actor,
+      input,
+      ctx.mcpReq.signal,
+      maxQueueWaitMs
+    );
+    return jobTaskResult(job);
+  }),
+  status: action(jobId, async (input, { env, actor }) => {
+    const job = await inspectJob(env, actor, input);
+    if (job.status === "completed") {
+      return jobTaskResult(job);
+    }
+    return job;
+  }),
+  cancel: action(
+    jobId,
+    async (input, { env, actor }) => await cancelJob(env, actor, input)
+  ),
+  list: action(z.object({}).strict(), async (_, { env, actor }) => ({
+    jobs: await listJobs(env, actor),
+  })),
+  resolve: action(
+    resolveInput,
+    async (input, { env, actor }) => await resolveOperation(env, actor, input)
+  ),
+  history: action(
+    z.object({}).strict(),
+    async (_, { env, actor }) => await listOperations(env, actor)
+  ),
+});
+const groups = [helpGroup, ...machineGroups, deviceGroup, jobsGroup];
 export function registerToolGroups(
   server: McpServer,
   env: Env,
   actor: Actor,
   origin: string
 ) {
-  registerGroup(server, "help", {
-    guide: action(guideInput, async ({ topic }) => ({
-      content: [
-        { type: "text", text: await guideText(env.ASSETS, origin, topic) },
-      ],
-    })),
-    report: action(
-      reportInput,
-      async (input) => await reportFeedback(env, actor, input)
-    ),
-  });
-  const onComputer = (name: string, verb: string, schema: z.ZodObject) =>
-    action(
-      schema,
-      async (input) =>
-        await runOnComputer(env, actor, origin, name, verb, input)
-    );
-  for (const [name, mapping] of Object.entries(operationActions)) {
-    const actions: Actions = {};
-    for (const [verb, operation] of Object.entries(mapping)) {
-      actions[verb] = onComputer(name, verb, operationSchema(operation));
-    }
-    for (const [verb, shortcut] of Object.entries(
-      shortcutActions[name] ?? {}
-    )) {
-      actions[verb] = onComputer(name, verb, shortcutSchema(shortcut));
-    }
-    registerGroup(server, name, actions, defaultActions[name], env);
+  const request = { env, actor, origin };
+  for (const definition of groups) {
+    registerGroup(server, request, definition);
   }
-  registerGroup(
-    server,
-    "devices",
-    {
-      list: action(
-        z.object({}).strict(),
-        async () => await listDevices(env, actor)
-      ),
-      connect: action(
-        connectInput,
-        async (input) => await requestComputer(env, actor, origin, input)
-      ),
-      status: action(
-        z.object({ connectionId: z.uuid() }).strict(),
-        async (input) => await statusForAgent(env, actor, input.connectionId)
-      ),
-      email: action(
-        setupEmailInput,
-        async (input) => await sendSetupEmail(env, actor, origin, input)
-      ),
-      extend: action(
-        extensionInput,
-        async (input) => await requestExtension(env, actor, input)
-      ),
-      save_to_account: action(
-        z.object({}).strict(),
-        async () => await claimAgent(env, actor, origin)
-      ),
-    },
-    "list",
-    env
-  );
-  registerGroup(server, "jobs", {
-    queue: action(
-      z
-        .object({
-          ...shared,
-          // Transfers queue on their own, so they aren't jobs.
-          tool: z.enum(
-            Object.keys(operationActions).filter((name) => name !== "transfer")
-          ),
-          args: z
-            .record(z.string(), z.unknown())
-            .describe("Action fields, including action."),
-          ...waitFields,
-        })
-        .strict(),
-      async (input) => {
-        const call = operationFor(
-          input.tool,
-          String(input.args.action),
-          Object.fromEntries(
-            Object.entries({ ...input.args, deviceId: input.deviceId }).filter(
-              ([key]) => key !== "action"
-            )
-          )
-        );
-        return await queueJob(
-          env,
-          actor,
-          {
-            ...call,
-            expiresInSeconds: input.expiresInSeconds,
-            waitUntil: input.waitUntil,
-            timeZone: input.timeZone,
-            operation: call.operation,
-            args: call.args,
-            requestId: input.requestId ?? crypto.randomUUID(),
-          },
-          origin
-        );
-      }
-    ),
-    wait: action(jobId, async (input, ctx) => {
-      const job = await waitForJob(
-        env,
-        actor,
-        input,
-        ctx.mcpReq.signal,
-        maxQueueWaitMs
-      );
-      return jobTaskResult(job);
-    }),
-    status: action(jobId, async (input) => {
-      const job = await inspectJob(env, actor, input);
-      if (job.status === "completed") {
-        return jobTaskResult(job);
-      }
-      return job;
-    }),
-    cancel: action(jobId, async (input) => await cancelJob(env, actor, input)),
-    list: action(z.object({}).strict(), async () => ({
-      jobs: await listJobs(env, actor),
-    })),
-    resolve: action(
-      resolveInput,
-      async (input) => await resolveOperation(env, actor, input)
-    ),
-    history: action(
-      z.object({}).strict(),
-      async () => await listOperations(env, actor)
-    ),
-  });
   registerJobTasks(server, env, actor);
 }

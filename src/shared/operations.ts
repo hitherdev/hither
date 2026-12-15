@@ -81,8 +81,8 @@ export const operations = {
     schema: z
       .object({
         sessionId,
-        // Empty or missing input only waits for new output.
-        input: content.optional(),
+        // Sent as is, spaces and newlines included; `shell.read` waits for output.
+        input: content.refine((value) => value.length > 0, "input is empty"),
         cursor: z.number().int().nonnegative().optional(),
         yieldMs: z.number().int().min(0).max(20_000).optional(),
       })
@@ -275,6 +275,66 @@ export const operations = {
     readOnly: boolean;
   };
 };
+
+/**
+ * Browser and desktop tools that only look. Unknown names keep a receipt, as
+ * does any call carrying a field that could name a file to write.
+ */
+const readOnlyBackendTools: Record<string, Set<string>> = {
+  "browser.call": new Set([
+    "tools/list",
+    "tools/describe",
+    "profiles/list",
+    "take_snapshot",
+    "take_screenshot",
+    "list_pages",
+    "list_console_messages",
+    "list_network_requests",
+  ]),
+  "desktop.call": new Set([
+    "tools/list",
+    "tools/describe",
+    "desktop_snapshot",
+    "desktop_screenshot",
+  ]),
+};
+
+function writesNoFile(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value) &&
+      Object.keys(value).every((key) => !/path|file|output|dir/i.test(key)))
+  );
+}
+
+/** Keep a receipt for unknown tools and for screenshots saved to disk. */
+export function isReadOnlyCall(operation: string, args: unknown): boolean {
+  if (!Object.hasOwn(operations, operation)) {
+    return false;
+  }
+  if (operations[operation as Operation].readOnly) {
+    return true;
+  }
+  return (
+    Object.hasOwn(readOnlyBackendTools, operation) &&
+    typeof args === "object" &&
+    args !== null &&
+    "name" in args &&
+    typeof args.name === "string" &&
+    readOnlyBackendTools[operation]!.has(args.name) &&
+    (!("arguments" in args) || writesNoFile(args.arguments))
+  );
+}
+
+/** Only operations with a helper receipt need a delivery acknowledgement. */
+export function isJournaledCall(operation: string, args: unknown): boolean {
+  return (
+    Object.hasOwn(operations, operation) && !isReadOnlyCall(operation, args)
+  );
+}
+
 export const operationNames = Object.keys(operations) as Operation[];
 export const operationName = z.enum(operationNames);
 export function validateOperation(name: string, args: unknown): OperationCall {

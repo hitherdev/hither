@@ -283,7 +283,52 @@ test("journal", async () => {
         "unknown"
       );
     }
+    for (const [operation, names] of Object.entries({
+      "browser.call": [
+        "tools/list",
+        "tools/describe",
+        "profiles/list",
+        "take_snapshot",
+        "take_screenshot",
+        "list_pages",
+        "list_console_messages",
+        "list_network_requests",
+      ],
+      "desktop.call": [
+        "tools/list",
+        "tools/describe",
+        "desktop_snapshot",
+        "desktop_screenshot",
+      ],
+    })) {
+      for (const name of names) {
+        await deliver(
+          {
+            ...call(`read-${operation}-${name.replace("/", "-")}`),
+            operation,
+            args: { name, arguments: {} },
+          },
+          {}
+        );
+      }
+    }
     assert.deepEqual(await readdir(join(state, "results")), beforeReads);
+    for (const args of [
+      { name: "take_screenshot", arguments: { filePath: "out.png" } },
+      { name: "take_screenshot", arguments: { output: "out.png" } },
+      { name: "unknown_tool", arguments: {} },
+    ]) {
+      const invocation = {
+        ...call(`save-${args.name}-${Object.keys(args.arguments).join("")}`),
+        operation: "browser.call",
+        args,
+      };
+      await deliver(invocation, {});
+      assert.equal(
+        (await deliver(invocation, {})).error,
+        "duplicate_request_id"
+      );
+    }
     const age = new ResultJournal(join(state, "age"), {
       count: 2,
       bytes: 2000,

@@ -1,8 +1,9 @@
 import { Blocks, FileText, Globe, Monitor, SquareTerminal } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { operations } from "../../src/shared/operations";
 import type { Permissions } from "../../src/shared/permissions";
-import type { ConsoleData, Grant } from "./console-client";
+import type { ActivityEntry, ConsoleData, Grant } from "./console-client";
 
 export interface Capability {
   id: string;
@@ -48,7 +49,7 @@ export function grantsForAgent(data: ConsoleData, agentId: string) {
 }
 
 export function deviceName(data: ConsoleData, id: string | null) {
-  return data.devices.find((d) => d.id === id)?.name ?? "A computer";
+  return data.devices.find((d) => d.id === id)?.name ?? "A machine";
 }
 
 /** Parses the UTC "YYYY-MM-DD HH:MM:SS" form the server sends for computers. */
@@ -63,12 +64,12 @@ const units: [Intl.RelativeTimeFormatUnit, number][] = [
 ];
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 
-/** "3 hours ago" or "in 18 hours"; under a minute reads "just now". */
 /** The full date and time in the viewer's locale and time zone. */
 export function localDateTime(at: number): string {
   return new Date(at).toLocaleString();
 }
 
+/** "3 hours ago" or "in 18 hours"; under a minute reads "just now". */
 export function relativeTime(at: number, now: number): string {
   const diff = at - now;
   for (const [unit, size] of units) {
@@ -123,4 +124,100 @@ const areas: Record<string, string> = {
 export function describeOperation(operation: string) {
   const [area = "", action = ""] = operation.split(".");
   return { area: areas[area] ?? area, action };
+}
+
+/**
+ * The agent's name as the dashboard already knows it: an agent in the
+ * account, else the name on a connection to a computer the account manages.
+ * Null when neither is known; callers say "An agent".
+ */
+export function agentName(data: ConsoleData, agentId: string): string | null {
+  return (
+    data.agents.find((a) => a.id === agentId)?.name ??
+    data.grants.find((g) => g.agent_id === agentId)?.agent_name ??
+    null
+  );
+}
+
+/** Reads that change nothing: only these fold into a summary line. */
+function looksOnly(operation: string): boolean {
+  return (
+    Object.hasOwn(operations, operation) &&
+    operations[operation as keyof typeof operations].readOnly
+  );
+}
+
+/** Consecutive look-only calls further apart than this stay separate. */
+const groupGapMs = 10 * 60_000;
+
+export type ActivityRow =
+  | { kind: "single"; key: string; entry: ActivityEntry }
+  | { kind: "group"; key: string; entries: ActivityEntry[] };
+
+/**
+ * Summary rows: consecutive successful look-only calls by one agent on one
+ * computer with one operation, each within ten minutes of the next, fold
+ * together. Everything else stands alone; a group still lists every call.
+ */
+export function groupActivity(entries: ActivityEntry[]): ActivityRow[] {
+  const rows: ActivityRow[] = [];
+  let run: ActivityEntry[] = [];
+  const flush = () => {
+    const [first] = run;
+    if (first) {
+      rows.push(
+        run.length === 1
+          ? { kind: "single", key: entryKey(first), entry: first }
+          : { kind: "group", key: `group:${entryKey(first)}`, entries: run }
+      );
+    }
+    run = [];
+  };
+  for (const entry of entries) {
+    const foldable = entry.status === "completed" && looksOnly(entry.operation);
+    const last = run.at(-1);
+    if (
+      !foldable ||
+      !last ||
+      last.device_id !== entry.device_id ||
+      last.agent_id !== entry.agent_id ||
+      last.operation !== entry.operation ||
+      Date.parse(last.started_at) - Date.parse(entry.started_at) > groupGapMs
+    ) {
+      flush();
+    }
+    if (foldable) {
+      run.push(entry);
+    } else {
+      rows.push({ kind: "single", key: entryKey(entry), entry });
+    }
+  }
+  flush();
+  return rows;
+}
+
+/** Request IDs are per computer, so keys pair them with it. */
+export function entryKey(entry: ActivityEntry): string {
+  return `${entry.device_id}:${entry.id}`;
+}
+
+/** "320 ms", "4.2 s", "2m 5s"; null while running or unknown. */
+export function duration(entry: ActivityEntry): string | null {
+  if (entry.finished_at === null) {
+    return null;
+  }
+  const ms = Date.parse(entry.finished_at) - Date.parse(entry.started_at);
+  if (!Number.isFinite(ms) || ms < 0) {
+    return null;
+  }
+  if (ms < 1000) {
+    return `${ms} ms`;
+  }
+  if (ms < 60_000) {
+    return `${(ms / 1000).toFixed(1)} s`;
+  }
+  const total = Math.round(ms / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }

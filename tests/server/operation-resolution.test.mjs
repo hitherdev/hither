@@ -104,6 +104,36 @@ test("operation resolution", async () => {
   assert.notEqual(delivered.id, readId);
   assert.ok(delivered.deadline > Date.now() - 1000);
   assert.ok(delivered.deadline <= Date.now() + 1000);
+  // The machine can complete a write even when the Worker never receives
+  // the broker's response. Neither a file edit nor stdin may be replayed.
+  const previousBroker = env.DEVICES.getByName;
+  const completed = new DeviceConnection({ getWebSockets: () => [] }, env);
+  const sentOnce = [];
+  completed.executeOperation = async ({ id: key }) => {
+    sentOnce.push(key);
+    return JSON.stringify({ id: key, ok: true, result: {} });
+  };
+  for (const method of ["runCall", "executeLogged"]) {
+    const deliver = completed[method].bind(completed);
+    completed[method] = async (...args) => {
+      await deliver(...args);
+      throw new Error("response lost after dispatch");
+    };
+  }
+  env.DEVICES.getByName = () => completed;
+  for (const [operation, args] of [
+    ["files.write", { path: "/fixture", content: "hello" }],
+    ["shell.write", { sessionId: id(randomUUID()), input: "hello\n" }],
+  ]) {
+    const key = randomUUID();
+    await assert.rejects(
+      client.invoke(deviceId, operation, args, { requestId: key }),
+      (error) => error.outcomeUnknown && error.requestId === key
+    );
+    assert.equal(completed.getCall(id(key)).status, "completed");
+  }
+  assert.equal(sentOnce.length, 2);
+  env.DEVICES.getByName = previousBroker;
   db.prepare(
     "INSERT INTO agents(id,kind,name,created_at,expires_at) VALUES('other-agent','anonymous_oauth','Other',0,?)"
   ).run(Date.now() + 60_000);

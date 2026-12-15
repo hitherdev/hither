@@ -334,6 +334,21 @@ test("bulk", async () => {
     );
     assert.deepEqual(await helperDone.at(-1), { ok: true, error: undefined });
     assert.ok(bucket.objects.has(`bulk/${deviceId}/${requestId}`));
+    // A status check, including the new download link and its history entry,
+    // needs only authentication, the current connection and one broker trip.
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const getBroker = vi.spyOn(env.DEVICES, "getByName");
+    const refreshed = await remote.bulkStatus(ready.transferId);
+    const counts = [prepare.mock.calls.length, getBroker.mock.calls.length];
+    prepare.mockRestore();
+    getBroker.mockRestore();
+    assert.deepEqual(counts, [2, 1]);
+    assert.notEqual(refreshed.downloadUrl, ready.downloadUrl);
+    assert.equal(await (await fetch(refreshed.downloadUrl)).text(), "abc");
+    assert.equal(
+      rows("SELECT status FROM calls WHERE operation='bulk.status'")[0].status,
+      "completed"
+    );
     const download = await fetch(ready.downloadUrl);
     assert.equal(await download.text(), "abc");
     assert.equal(download.headers.get("Content-Type"), "application/zip");

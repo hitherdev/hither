@@ -105,11 +105,21 @@ function rateLimiter(limit) {
   };
 }
 
+// D1 and Durable Object SQLite both refuse a query with more than 100 bound
+// parameters; local SQLite allows far more, so the fixture enforces it.
+const maxBoundParameters = 100;
+function checkBinds(binds) {
+  if (binds.length > maxBoundParameters) {
+    throw new Error(`too many SQL variables: ${binds.length}`);
+  }
+}
+
 function attachSqliteStorage(ctx, onAlarm, manualAlarms = false) {
   const sqlite = new DatabaseSync(":memory:");
   ctx.storage ??= {};
   ctx.storage.sql ??= {
     exec(sql, ...binds) {
+      checkBinds(binds);
       const statement = sqlite.prepare(sql);
       if (statement.columns().length) {
         const rows = statement.all(...binds);
@@ -262,6 +272,7 @@ export async function workerFixture({ manualEventAlarms = false } = {}) {
       prepare(sql) {
         return {
           bind(...values) {
+            checkBinds(values);
             const statement = db.prepare(sql);
             return {
               first: async () => statement.get(...values) ?? null,

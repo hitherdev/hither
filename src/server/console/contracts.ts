@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { ApiError } from "../../shared/api-error";
 import { permissionsSchema } from "../../shared/permissions";
 import type { Permissions } from "../../shared/permissions";
 
@@ -58,14 +59,59 @@ export interface ConsoleData {
   folders: Folder[];
   grants: Grant[];
   rules: Rule[];
-  activity: {
-    id: string;
-    device_id: string;
-    operation: string;
-    status: string;
-    started_at: string;
-  }[];
   enrollments: { id: string; device_id: string | null; expires_at: number }[];
+}
+/**
+ * One call on one computer, as the dashboard shows it: which agent, which
+ * operation, when and how it ended. Never arguments, paths or output.
+ */
+export interface ActivityEntry {
+  /** The caller's request ID. */
+  id: string;
+  /** Set when the call ran as a job. */
+  jobId?: string;
+  device_id: string;
+  agent_id: string;
+  operation: string;
+  status: string;
+  /** ISO time. */
+  started_at: string;
+  /** ISO time; null while running or when unknown. */
+  finished_at: string | null;
+}
+export interface ActivityPage {
+  entries: ActivityEntry[];
+  /** Where the next older page starts; null when there is none. */
+  next: { at: number; id: string } | null;
+}
+/** Rows per history page, on Home and Activity alike. */
+export const activityPageSize = 30;
+
+/** Encodes a page cursor for the `before` query parameter. */
+export function encodeActivityCursor(cursor: { at: number; id: string }) {
+  return `${cursor.at}:${cursor.id}`;
+}
+
+/** Parses `before`; a malformed value is a bad request, not the first page. */
+export function activityCursor(
+  value: string | null
+): { at: number; id: string } | null {
+  if (value === null) {
+    return null;
+  }
+  const split = value.indexOf(":");
+  const at = Number(value.slice(0, split));
+  const id = value.slice(split + 1);
+  if (
+    split < 1 ||
+    !Number.isSafeInteger(at) ||
+    at < 0 ||
+    id.length === 0 ||
+    id.length > 200
+  ) {
+    throw new ApiError("invalid_cursor", 400);
+  }
+  return { at, id };
 }
 export interface Enrollment {
   setupCode?: string;

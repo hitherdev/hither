@@ -1,23 +1,42 @@
 import { DurableObject } from "cloudflare:workers";
-import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 
+import { ApiError } from "../shared/api-error";
 import type { ExtensionConnection } from "../shared/extensions";
+import { isJournaledCall } from "../shared/operations";
 import {
   helperProtocolVersion,
   operationReplySchema,
 } from "../shared/protocol";
 import type {
+  AccessPolicy,
   Invocation,
   HelperUpdateRequired,
   OperationProgress,
   OperationReply as Reply,
 } from "../shared/protocol";
 import { helperUpgradeNext } from "../shared/readiness";
-import { noteAgent, reportOperation } from "./analytics/activity";
+import { requireOperation } from "./agents/policy";
+import { AgentActivity } from "./analytics/activity";
 import { callOutcome } from "./analytics/operations";
 import type { CallTelemetry, OperationRecord } from "./analytics/operations";
 import { dispatchTransfer } from "./bulk/dispatch";
-import { expireTransfers, releaseComputerTransfers } from "./bulk/status";
+import {
+  expireTransfers,
+  releaseComputerTransfers,
+  transferOperation,
+} from "./bulk/status";
 import { TransferStore } from "./bulk/store";
 import type {
   MovableStatus,
@@ -32,7 +51,8 @@ import type {
   TransferView,
   transferMoves,
 } from "./bulk/store";
-import type { CallRow } from "./calls";
+import { describeTransfer } from "./bulk/transfers";
+import type { CallCursor, CallRow } from "./calls";
 import { cleanupConnectionLimits } from "./connections/connect";
 import {
   extensionRows,
@@ -40,7 +60,7 @@ import {
   extensionsQuery,
 } from "./connections/extensions";
 import { callDatabase, migrateCalls } from "./db/call-client";
-import { agentActivity, calls, jobs } from "./db/call-schema";
+import { calls, jobs } from "./db/call-schema";
 import { database } from "./db/client";
 import { connections, devices } from "./db/schema";
 import type { PendingEvent } from "./events/catalog";
@@ -54,8 +74,7 @@ import {
   pruneJobs,
   queuedCallUndelivered,
   reconcileJobs,
-  storeDeliveredReply,
-  storeReply,
+  settleJob,
 } from "./jobs/dispatch";
 import { jobHandleReply } from "./jobs/handle";
 import { JobStore } from "./jobs/store";
@@ -101,12 +120,24 @@ export default {
 
 interface PendingReply {
   socket: WebSocket;
+  journaled: boolean;
   resolve: (reply: Reply) => void;
   timeout: ReturnType<typeof setTimeout>;
   progress?: OperationProgress;
   /** Called when the helper reports a macOS privacy prompt may be open. */
   onWaitingOnPerson?: () => void;
+  /**
+   * The ID belongs to a job: queued work being delivered, or a direct call
+   * adopted while running. Only then do replies and progress touch the job
+   * store; direct calls and unlogged reads skip it.
+   */
+  job?: boolean;
+  /** The socket already stored the result before acknowledging it. */
+  settled?: boolean;
 }
+
+/** Retention cleanup of the call log runs at most this often per wake. */
+const callPruneIntervalMs = 60 * 60 * 1000;
 
 const callStatus = sql<
   string | null
@@ -123,6 +154,9 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   private readonly outbox: EventOutbox;
   private readonly jobs: JobStore;
   private readonly transfers: TransferStore;
+  private readonly activity: AgentActivity;
+  /** The call log is next pruned at or after this time. */
+  private callPruneAt = 0;
   private outboxFlushing: Promise<void> | null = null;
   /** A drain is delivering queued jobs, one at a time. */
   private draining = false;
@@ -138,6 +172,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
     this.callDb = callDatabase(ctx.storage);
+    this.activity = new AgentActivity(this.callDb);
     this.outbox = new EventOutbox(this.callDb, () => {
       this.kickOutbox();
     });
@@ -195,17 +230,36 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     await this.scheduleNextAlarm();
   }
 
-  private pruneCalls(): void {
+  /**
+   * Deletes up to 100 call-log rows past retention, at most hourly. Reads
+   * hide expired rows on their own, so pruning only reclaims space. A row
+   * whose job is still kept stays: it reserves that job's ID.
+   */
+  private pruneCalls(now = Date.now()): void {
+    if (now < this.callPruneAt) {
+      return;
+    }
+    this.callPruneAt = now + callPruneIntervalMs;
     const expired = this.callDb
       .select({ id: calls.id })
       .from(calls)
-      .where(lt(calls.started_at, new Date(Date.now() - callRetentionMs)))
+      .where(
+        and(
+          lt(calls.started_at, new Date(now - callRetentionMs)),
+          notExists(
+            this.callDb
+              .select({ id: jobs.id })
+              .from(jobs)
+              .where(eq(jobs.id, calls.id))
+          )
+        )
+      )
       .limit(100);
     this.callDb.delete(calls).where(inArray(calls.id, expired)).run();
   }
 
   private report(record: Omit<OperationRecord, "client" | "agentKind">) {
-    reportOperation(this.env, this.callDb, record, (promise) => {
+    this.activity.report(this.env, record, (promise) => {
       this.ctx.waitUntil(promise);
     });
   }
@@ -245,10 +299,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     telemetry?: CallTelemetry
   ): boolean {
     this.pruneCalls();
-    if (telemetry) {
-      noteAgent(this.callDb, agentId, telemetry);
-    }
-    return (
+    const admitted =
       this.callDb
         .insert(calls)
         .values({
@@ -261,34 +312,46 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
         })
         .onConflictDoNothing()
         .returning({ id: calls.id })
-        .get() !== undefined
-    );
+        .get() !== undefined;
+    // Labels change only for a call that was admitted, never for a duplicate.
+    if (admitted && telemetry) {
+      this.activity.note(agentId, telemetry);
+    }
+    return admitted;
   }
 
   /** Records a direct call's outcome. A job's status belongs to the job. */
   finishCall(id: string, status: string): void {
+    const direct = and(eq(calls.id, id), eq(calls.kind, "direct"));
+    const finished_at = new Date();
     const call = this.callDb
-      .select()
-      .from(calls)
-      .where(and(eq(calls.id, id), eq(calls.kind, "direct")))
-      .get();
-    this.callDb
       .update(calls)
-      .set({ status, finished_at: new Date() })
-      .where(and(eq(calls.id, id), eq(calls.kind, "direct")))
-      .run();
-    // A later recovery can settle an uncertain call again; it counts once.
-    if (call?.status === "pending") {
-      this.report({
-        agentId: call.agent_id,
-        recordType: "direct_call",
-        operation: call.operation,
-        outcome: callOutcome(status),
-        error: status,
-        executionMode: "direct",
-        durationMs: Date.now() - call.started_at.getTime(),
-      });
+      .set({ status, finished_at })
+      .where(and(direct, eq(calls.status, "pending")))
+      .returning({
+        agent_id: calls.agent_id,
+        operation: calls.operation,
+        started_at: calls.started_at,
+      })
+      .get();
+    if (!call) {
+      // A later recovery can settle an uncertain call again; it counts once.
+      this.callDb
+        .update(calls)
+        .set({ status, finished_at })
+        .where(and(direct, eq(calls.status, "outcome_unknown")))
+        .run();
+      return;
     }
+    this.report({
+      agentId: call.agent_id,
+      recordType: "direct_call",
+      operation: call.operation,
+      outcome: callOutcome(status),
+      error: status,
+      executionMode: "direct",
+      durationMs: Date.now() - call.started_at.getTime(),
+    });
   }
 
   private callRows() {
@@ -311,21 +374,38 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     return row ? toCallRow(row) : null;
   }
 
+  /**
+   * The newest calls first, within retention. `before` continues an earlier
+   * page: rows strictly older in (started_at, id) order.
+   */
   listCalls(
     agentId: string | null,
-    allowedAgents: string[] | null = null
+    allowedAgents: string[] | null = null,
+    limit = 100,
+    before: CallCursor | null = null
   ): CallRow[] {
+    const visibleFrom = new Date(Date.now() - callRetentionMs);
     return this.callRows()
       .where(
         and(
+          gte(calls.started_at, visibleFrom),
           agentId === null ? undefined : eq(calls.agent_id, agentId),
           allowedAgents === null
             ? undefined
-            : inArray(calls.agent_id, allowedAgents)
+            : sql`${calls.agent_id} IN (SELECT value FROM json_each(${JSON.stringify(allowedAgents)}))`,
+          before === null
+            ? undefined
+            : or(
+                lt(calls.started_at, new Date(before.at)),
+                and(
+                  eq(calls.started_at, new Date(before.at)),
+                  lt(calls.id, before.id)
+                )
+              )
         )
       )
-      .orderBy(desc(calls.started_at))
-      .limit(100)
+      .orderBy(desc(calls.started_at), desc(calls.id))
+      .limit(Math.max(1, Math.min(limit, 100)))
       .all()
       .map(toCallRow);
   }
@@ -334,7 +414,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   async clearCalls(deviceId: string): Promise<void> {
     const uploads = this.transfers.withUploads();
     this.callDb.delete(calls).run();
-    this.callDb.delete(agentActivity).run();
+    this.activity.clear();
     this.jobs.clear();
     this.transfers.clear();
     this.outbox.clear();
@@ -344,18 +424,49 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   }
 
   /** Adds a transfer unless staging is full; a queued export starts at once if it can. */
-  async createTransfer(
-    transfer: NewTransfer,
-    maxBytes: number
-  ): Promise<StagingCheck | "helper_upgrade_required"> {
+  async createTransfer(transfer: NewTransfer, maxBytes: number) {
     if (this.readiness() === "update_required") {
-      return "helper_upgrade_required";
+      return "helper_upgrade_required" as const;
     }
     const created = this.transfers.create(transfer, maxBytes);
-    if (created === "ok") {
+    if (typeof created !== "string") {
       await this.transferChanged();
     }
     return created;
+  }
+
+  /** Check progress, issue a ready download link and record the call in one trip. */
+  async pollTransfer(
+    id: string,
+    agentId: string,
+    transferId: string,
+    policy: AccessPolicy,
+    origin: string,
+    telemetry: CallTelemetry
+  ) {
+    if (!this.reserveCall(id, agentId, "bulk.status", telemetry)) {
+      return { error: "duplicate_request_id", status: 409 } as const;
+    }
+    try {
+      const transfer = this.getTransfer(transferId, "progress");
+      if (!transfer || transfer.agent_id !== agentId) {
+        throw new ApiError("transfer_not_found", 404);
+      }
+      requireOperation(policy, transferOperation(transfer));
+      const result = await describeTransfer(this.env, transfer, origin, {
+        policy,
+        store: this.transfers,
+      });
+      this.finishCall(id, "completed");
+      return { result };
+    } catch (error) {
+      if (error instanceof ApiError) {
+        this.finishCall(id, error.message);
+        return { error: error.message, status: error.status };
+      }
+      this.finishCall(id, "failed");
+      throw error;
+    }
   }
 
   getTransfer(
@@ -553,7 +664,9 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       connectedAt,
       protocol: Number(request.headers.get("X-Hither-Protocol")),
     });
-    this.requestUpdate();
+    if (this.readiness() === "update_required") {
+      this.requestUpdate();
+    }
     this.transferRetryAt = null;
     if (this.transfers.hasQueued()) {
       this.ctx.waitUntil(this.startTransfers());
@@ -606,8 +719,11 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     if (!this.reserveCall(id, owner.agentId, operation, owner.telemetry)) {
       return JSON.stringify({ id, ok: false, error: "duplicate_request_id" });
     }
+    let adopted = false;
     const work = this.executeOperation(invocation).then((encoded) => {
-      this.finishCall(id, replyStatus(JSON.parse(encoded) as Reply));
+      if (!adopted) {
+        this.finishCall(id, replyStatus(JSON.parse(encoded) as Reply));
+      }
       return encoded;
     });
     const answered = await answerWithin(
@@ -619,7 +735,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       return answered;
     }
     const progress = this.pending.get(id)?.progress;
-    const adopted = this.jobs.adopt({
+    adopted = this.jobs.adopt({
       id,
       agentId: owner.agentId,
       grantId: owner.grantId,
@@ -633,23 +749,26 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     if (!adopted) {
       return await work;
     }
+    const entry = this.pending.get(id);
+    if (entry) {
+      entry.job = true;
+    }
     await this.scheduleNextAlarm();
+    // A socket frame usually settled the job already; this covers replies
+    // the broker made itself (a timeout, a dropped socket).
     this.ctx.waitUntil(
       work
-        .then(async (encoded) => await this.storeJobReply(id, encoded))
+        .then(async (encoded) => {
+          if (entry?.settled) {
+            return;
+          }
+          return await this.persistJobReply(JSON.parse(encoded) as Reply);
+        })
         .catch((error: unknown) => {
           console.error("job_reply_store_failed", id, error);
         })
     );
     return JSON.stringify(jobHandleReply(id, progress));
-  }
-
-  private async storeJobReply(id: string, encoded: string): Promise<void> {
-    const job = this.jobs.get(id);
-    if (job) {
-      await storeReply(this.env, this.jobs, job, JSON.parse(encoded) as Reply);
-    }
-    await this.scheduleNextAlarm();
   }
 
   private async waitingOnPerson(id: string): Promise<void> {
@@ -670,7 +789,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     const admission = this.jobs.admit(job);
     if (admission === "queued") {
       if (job.telemetry) {
-        noteAgent(this.callDb, job.agentId, job.telemetry);
+        this.activity.note(job.agentId, job.telemetry);
       }
       await this.scheduleNextAlarm();
     }
@@ -792,11 +911,12 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   /** Delivers queued jobs in submission order, outside the alarm handler. */
   private async drainQueue(): Promise<void> {
     try {
-      const delivered = await drainJobs(
-        this.env,
-        this.jobs,
-        async (call) => await this.executeOperation(call)
-      );
+      const delivered = await drainJobs(this.env, this.jobs, async (call) => {
+        const work = this.executeOperation(call, { job: true });
+        const entry = this.pending.get(call.id);
+        const encoded = await work;
+        return entry?.settled ? null : encoded;
+      });
       this.drainAfter = delivered ? 0 : Date.now() + undeliveredRetryMs;
     } catch (error) {
       console.error("job_drain_failed", error);
@@ -903,16 +1023,20 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     return { online, connectedAt };
   }
 
-  private latestSocket(): WebSocket | undefined {
-    let latest: WebSocket | undefined;
+  private latestConnection() {
+    let latest: { socket: WebSocket; compatible: boolean } | undefined;
     let connectedAt = -1;
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as {
         connectedAt?: number;
+        protocol?: number;
       } | null;
       const time = attachment?.connectedAt ?? 0;
       if (time >= connectedAt) {
-        latest = socket;
+        latest = {
+          socket,
+          compatible: (attachment?.protocol ?? 0) >= helperProtocolVersion,
+        };
         connectedAt = time;
       }
     }
@@ -920,25 +1044,26 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   }
 
   readiness(): "offline" | "update_required" | "ready" {
-    const socket = this.latestSocket();
-    if (!socket) {
+    const connection = this.latestConnection();
+    if (!connection) {
       return "offline";
     }
-    const { protocol } = socket.deserializeAttachment() as { protocol: number };
-    return protocol >= helperProtocolVersion ? "ready" : "update_required";
+    return connection.compatible ? "ready" : "update_required";
   }
 
-  requestUpdate(): void {
-    if (this.readiness() === "update_required") {
-      this.sendControl({
-        type: "helper.update_required",
-      } satisfies HelperUpdateRequired);
-    }
+  private requestUpdate(): void {
+    this.sendControl({
+      type: "helper.update_required",
+    } satisfies HelperUpdateRequired);
   }
 
-  async executeOperation(invocation: Invocation): Promise<string> {
-    this.requestUpdate();
-    if (this.readiness() === "update_required") {
+  async executeOperation(
+    invocation: Invocation,
+    { job = false }: { job?: boolean } = {}
+  ): Promise<string> {
+    const connection = this.latestConnection();
+    if (connection && !connection.compatible) {
+      this.requestUpdate();
       return JSON.stringify({
         id: invocation.id,
         ok: false,
@@ -953,7 +1078,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
         error: "device_busy",
       });
     }
-    const socket = this.latestSocket();
+    const socket = connection?.socket;
     if (!socket) {
       return JSON.stringify({
         id: invocation.id,
@@ -982,10 +1107,12 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       }, replyTimeoutMs);
       this.pending.set(invocation.id, {
         socket,
+        journaled: isJournaledCall(invocation.operation, invocation.args),
         resolve: (reply) => {
           resolve(JSON.stringify(reply));
         },
         timeout,
+        job,
       });
       try {
         socket.send(JSON.stringify(invocation));
@@ -1012,23 +1139,26 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       return;
     }
     try {
-      const pending = this.pending.get(reply.id);
-      if (!pending) {
-        const call = this.getCall(reply.id);
-        if (
-          call?.kind === "job" &&
-          call.operation === "shell.exec" &&
-          !reply.progress
-        ) {
-          await this.acknowledgeReply(socket, reply);
-        }
-        return;
-      }
       if (reply.progress) {
         this.receiveProgress(reply.id, reply.progress);
         return;
       }
-      await this.acknowledgeReply(socket, reply);
+      const pending = this.pending.get(reply.id);
+      if (!pending) {
+        // A late final reply for a job dispatched on an earlier socket.
+        const call = this.getCall(reply.id);
+        if (call?.kind === "job" && call.operation === "shell.exec") {
+          await this.acknowledgeReply(socket, reply);
+        }
+        return;
+      }
+      if (pending.job || pending.journaled) {
+        pending.settled = await this.acknowledgeReply(
+          socket,
+          reply,
+          pending.job === true
+        );
+      }
       clearTimeout(pending.timeout);
       this.pending.delete(reply.id);
       pending.resolve(reply);
@@ -1037,23 +1167,26 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     }
   }
 
+  /** `job` false skips the job store: the reply belongs to a direct call. */
   private async acknowledgeReply(
     socket: WebSocket,
-    reply: Reply
-  ): Promise<void> {
+    reply: Reply,
+    job = true
+  ): Promise<boolean> {
     if (queuedCallUndelivered(reply)) {
-      return;
+      return false;
     }
-    await this.persistJobReply(reply);
+    if (job) {
+      await this.persistJobReply(reply);
+    }
     socket.send(JSON.stringify({ type: "result.delivered", id: reply.id }));
+    return job;
   }
 
   private async persistJobReply(reply: Reply): Promise<void> {
-    if (this.jobs.get(reply.id)?.status !== "running") {
-      return;
+    if (await settleJob(this.env, this.jobs, reply.id, reply)) {
+      await this.scheduleNextAlarm();
     }
-    await storeDeliveredReply(this.env, this.jobs, reply.id, reply);
-    await this.scheduleNextAlarm();
   }
 
   private receiveProgress(id: string, progress: OperationProgress): void {
@@ -1068,7 +1201,9 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
       pending.resolve({ id, ok: false, error: "outcome_unknown" });
     }, replyTimeoutMs);
     // A heartbeat also keeps a running job from going stale.
-    this.jobs.recordProgress(id, progress);
+    if (pending.job) {
+      this.jobs.recordProgress(id, progress);
+    }
     if (progress.status === "waiting_on_person") {
       pending.onWaitingOnPerson?.();
     }

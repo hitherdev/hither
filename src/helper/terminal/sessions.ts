@@ -11,7 +11,8 @@ import {
 } from "../revocations";
 import { stopHelper } from "../shutdown";
 import { pathOf, stringOf } from "../state";
-import { OutputBuffer } from "./output";
+import { maxPageBytes, OutputBuffer } from "./output";
+import type { OutputPage } from "./output";
 import { endsWithPrompt } from "./prompts";
 import { describeBlocks } from "./sandbox";
 import { prepareCommand } from "./shell";
@@ -36,10 +37,11 @@ interface Session {
   authority: string;
   child: ChildProcessWithoutNullStreams;
   output: OutputBuffer;
-  capture?: { stdout: string; stderr: string; bytes: number };
   commandId?: string;
   stopRequested?: boolean;
   changed: EventEmitter;
+  /** Settles once the shell has closed and all its output is buffered. */
+  exited: Promise<void>;
   status: SessionStatus;
   cursor: number;
   inputCursor: number;
@@ -82,9 +84,7 @@ function waitingForInput(s: Session): boolean {
   if (!running(s) || s.output.cursor <= s.inputCursor) {
     return false;
   }
-  return endsWithPrompt(
-    s.output.read(Math.max(0, s.output.cursor - 4096), 4096).data
-  );
+  return endsWithPrompt(s.output.recent(4096));
 }
 
 export function listSessions(authority?: string) {
@@ -380,12 +380,14 @@ async function start(call: HelperCall) {
       authority: policy.authority,
       child,
       output: new OutputBuffer(),
-      capture:
-        call.operation === "shell.exec"
-          ? { stdout: "", stderr: "", bytes: 0 }
-          : undefined,
       commandId: plan.commandId,
       changed: new EventEmitter(),
+      // Callbacks run after every close listener, so they see the exit.
+      exited: new Promise<void>((resolve) => {
+        child.once("close", () => {
+          resolve();
+        });
+      }),
       status: { state: "running" },
       cursor: 0,
       inputCursor: 0,
@@ -421,94 +423,56 @@ export async function execSession(
     }
     throw new Error("outcome_unknown", { cause: error });
   }
-  const yieldMs =
-    typeof call.args.yieldMs === "number" ? call.args.yieldMs : 5000;
   const timeout =
     typeof call.args.timeoutMs === "number"
       ? setTimeout(() => killSession(sessionId), call.args.timeoutMs)
       : undefined;
-  if (timeout) {
-    session.child.once("close", () => clearTimeout(timeout));
-  }
-  await waitForExec(session, call, yieldMs);
-  const output = session.output.read(0, 524_288);
-  session.cursor = session.output.cursor;
-  const capture = session.capture!;
+  void session.exited.then(() => clearTimeout(timeout));
   if (call.queuedTerminal) {
-    const rest = session.output.read(output.cursor, 524_288);
-    capture.stdout = output.stdout + rest.stdout;
-    capture.stderr = output.stderr + rest.stderr;
+    // Nobody can read a queued command's session later, so its one
+    // result carries all retained output.
+    await session.exited;
+  } else {
+    await waitForPrompt(
+      session,
+      typeof call.args.yieldMs === "number" ? call.args.yieldMs : 5000
+    );
   }
-  session.capture = undefined;
-  return {
-    cursor: session.output.cursor,
-    bytesDropped: output.bytesDropped,
-    truncated: output.bytesDropped > 0,
-    signal: exitSignal(session),
-    sessionId,
-    status: sessionStatus(session),
-    waitingForInput: waitingForInput(session),
-    stdout: capture.stdout,
-    stderr: capture.stderr,
-    ...(session.commandId
-      ? describeBlocks(session.commandId, capture.stderr, call.policy)
-      : {}),
-    exitCode: exitCode(session),
-  };
-}
-
-async function waitForExec(
-  session: Session,
-  call: HelperCall,
-  yieldMs: number
-): Promise<void> {
-  if (!call.queuedTerminal) {
-    const deadline = Date.now() + yieldMs;
-    while (
-      running(session) &&
-      !waitingForInput(session) &&
-      Date.now() < deadline
-    ) {
-      await wait(session, deadline - Date.now());
-    }
-    return;
-  }
-  while (running(session)) {
-    await waitForExit(session, 1000);
-  }
-}
-
-async function waitForExit(session: Session, ms: number): Promise<void> {
-  if (!running(session)) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      session.changed.off("change", changed);
-      resolve();
-    };
-    const changed = () => {
-      if (!running(session)) {
-        finish();
+  const page = call.queuedTerminal
+    ? session.output.readAll()
+    : session.output.read(0, maxPageBytes);
+  const result = sessionResult(session, page);
+  return session.commandId
+    ? {
+        ...result,
+        ...describeBlocks(session.commandId, result.stderr, call.policy),
       }
-    };
-    const timer = setTimeout(finish, Math.min(20_000, Math.max(0, ms)));
-    session.changed.on("change", changed);
-  });
+    : result;
 }
 
-function captureOutput(
-  s: Session,
-  stream: "stdout" | "stderr",
-  data: Buffer
-): void {
-  if (!s.capture) {
-    return;
+/** Waits for exit, a prompt, or the deadline, whichever comes first. */
+async function waitForPrompt(s: Session, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (running(s) && !waitingForInput(s) && Date.now() < deadline) {
+    await wait(s, deadline - Date.now());
   }
-  const kept = data.subarray(0, Math.max(0, 1_000_000 - s.capture.bytes));
-  s.capture[stream] += kept.toString("utf-8");
-  s.capture.bytes += kept.length;
+}
+
+/** Every Terminal result describes the session and one page of its output. */
+function sessionResult(s: Session, page: OutputPage) {
+  s.cursor = page.cursor;
+  return {
+    sessionId: s.id,
+    status: sessionStatus(s),
+    waitingForInput: waitingForInput(s),
+    exitCode: exitCode(s),
+    signal: exitSignal(s),
+    stdout: page.stdout,
+    stderr: page.stderr,
+    cursor: page.cursor,
+    more: page.more,
+    bytesDropped: page.bytesDropped,
+  };
 }
 
 function watchOutput(s: Session): void {
@@ -517,11 +481,9 @@ function watchOutput(s: Session): void {
     s.changed.emit("change");
   };
   s.child.stdout.on("data", (data: Buffer) => {
-    captureOutput(s, "stdout", data);
     append(data);
   });
   s.child.stderr.on("data", (data: Buffer) => {
-    captureOutput(s, "stderr", data);
     append(data, "stderr");
   });
   s.child.stdin.on("error", () => {});
@@ -538,6 +500,7 @@ function watchOutput(s: Session): void {
         console.error("session_cleanup_failed", error);
       }
     }
+    s.output.finish();
     s.status = { state: "exited", code, signal, endedAt: Date.now() };
     maintainSessions();
     s.changed.emit("change");
@@ -551,6 +514,16 @@ function ownedSession(call: HelperCall): Session {
     throw new Error("session_not_found");
   }
   return s;
+}
+async function waitForExit(s: Session, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    s.exited,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 async function stopSession(s: Session): Promise<void> {
   if (!running(s)) {
@@ -590,79 +563,32 @@ export async function sessionOperation(call: HelperCall): Promise<unknown> {
   }
   return await readSession(s, call);
 }
+function cursorOf(s: Session, args: Record<string, unknown>): number {
+  const cursor = typeof args.cursor === "number" ? args.cursor : s.cursor;
+  s.output.checkCursor(cursor);
+  return cursor;
+}
+function waitOf(value: unknown, fallback: number): number {
+  return Math.min(
+    20_000,
+    Math.max(0, typeof value === "number" ? value : fallback)
+  );
+}
+/** Input is checked in full before any of it reaches the process. */
 async function writeSession(s: Session, call: HelperCall) {
-  const before = s.output.cursor;
-  await writeInput(s, call.args);
-  await waitForWrite(s, before, Number(call.args.yieldMs ?? 1000));
-  const output = s.output.read(Number(call.args.cursor ?? s.cursor));
-  s.cursor = output.cursor;
-  return {
-    status: sessionStatus(s),
-    waitingForInput: waitingForInput(s),
-    exitCode: exitCode(s),
-    signal: exitSignal(s),
-    stdout: output.stdout,
-    stderr: output.stderr,
-    sessionId: s.id,
-    cursor: output.cursor,
-    bytesDropped: output.bytesDropped,
-  };
-}
-async function readSession(s: Session, call: HelperCall) {
-  const maxBytes =
-    typeof call.args.maxBytes === "number" ? call.args.maxBytes : 65_536;
-  const cursor =
-    typeof call.args.cursor === "number" ? call.args.cursor : s.cursor;
-  if (
-    call.operation === "shell.read" &&
-    running(s) &&
-    !s.output.read(cursor, maxBytes).data
-  ) {
-    await wait(s, typeof call.args.waitMs === "number" ? call.args.waitMs : 0);
-  }
-  const output = s.output.read(cursor, maxBytes);
-  s.cursor = output.cursor;
-  return {
-    ...output,
-    status: sessionStatus(s),
-    waitingForInput: waitingForInput(s),
-    exitCode: exitCode(s),
-    signal: exitSignal(s),
-  };
-}
-async function waitForWrite(
-  s: Session,
-  before: number,
-  yieldMs: number
-): Promise<void> {
-  const deadline = Date.now() + yieldMs;
-  while (running(s) && Date.now() < deadline) {
-    const { cursor } = s.output;
-    const hasOutput = cursor > before;
-    if (hasOutput && waitingForInput(s)) {
-      return;
-    }
-    await wait(s, Math.min(deadline - Date.now(), hasOutput ? 150 : yieldMs));
-    if (hasOutput && s.output.cursor === cursor) {
-      return;
-    }
-  }
-}
-async function writeInput(
-  s: Session,
-  args: Record<string, unknown>
-): Promise<void> {
-  const input = args.input === undefined ? "" : stringOf(args.input, "input");
+  const input = stringOf(call.args.input, "input");
   if (!input) {
-    return;
-  }
-  if (!running(s)) {
-    throw new Error("session_exited");
+    throw new Error("input_required");
   }
   if (Buffer.byteLength(input) > 1_000_000) {
     throw new Error("input_too_large");
   }
-  s.inputCursor = s.output.cursor;
+  const cursor = cursorOf(s, call.args);
+  if (!running(s)) {
+    throw new Error("session_exited");
+  }
+  const before = s.output.cursor;
+  s.inputCursor = before;
   await new Promise<void>((resolve, reject) =>
     s.child.stdin.write(input, (error) => {
       if (error) {
@@ -672,6 +598,50 @@ async function writeInput(
       }
     })
   );
+  await settle(s, before, waitOf(call.args.yieldMs, 1000), 65_536);
+  return sessionResult(s, s.output.read(cursor));
+}
+/** Returns buffered output at once; otherwise waits for output, a prompt, or exit. */
+async function readSession(s: Session, call: HelperCall) {
+  const maxBytes =
+    typeof call.args.maxBytes === "number" ? call.args.maxBytes : 65_536;
+  const cursor = cursorOf(s, call.args);
+  const page = s.output.read(cursor, maxBytes);
+  const waitMs = waitOf(call.args.waitMs, 0);
+  if (call.operation !== "shell.read" || page.cursor > cursor || !waitMs) {
+    return sessionResult(s, page);
+  }
+  await settle(s, s.output.cursor, waitMs, maxBytes);
+  return sessionResult(s, s.output.read(cursor, maxBytes));
+}
+/** Quiet time that ends a burst of output. */
+const burstMs = 150;
+/**
+ * Waits for output after `from`, then gathers the rest of its burst. Returns
+ * at exit, at a prompt, once a page is full, after a quiet `burstMs`, or at
+ * the deadline.
+ */
+async function settle(
+  s: Session,
+  from: number,
+  ms: number,
+  pageBytes: number
+): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (running(s) && Date.now() < deadline) {
+    const seen = s.output.cursor;
+    const started = seen > from;
+    if (waitingForInput(s) || seen - from > pageBytes) {
+      return;
+    }
+    await wait(
+      s,
+      started ? Math.min(burstMs, deadline - Date.now()) : deadline - Date.now()
+    );
+    if (started && s.output.cursor === seen) {
+      return;
+    }
+  }
 }
 async function wait(s: Session, ms: number): Promise<void> {
   return await new Promise((resolve) => {

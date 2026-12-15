@@ -6,12 +6,12 @@ import {
   helperProtocolVersion,
   sessionPoliciesSchema,
 } from "../shared/protocol";
-import { policyFor } from "./agents/policy";
+import { effectivePermissions } from "./agents/policy";
 import { deviceFor, deviceForConnection, refreshConnectedDevice } from "./auth";
 import { changeActivePermissions } from "./connections/permissions";
 import { endConnection } from "./connections/state";
 import { database } from "./db/client";
-import { connections, devices, agents } from "./db/schema";
+import { connections, devices, agents, deviceAccounts } from "./db/schema";
 import { epochMs } from "./db/wire";
 import { body, failure, hash, json, randomToken } from "./http";
 
@@ -96,9 +96,15 @@ export async function sessionPolicies(
     .select({
       id: sql<string>`${connections.id}`,
       expires_at: connections.access_expires_at,
+      permissions: connections.permissions,
+      device_permissions: deviceAccounts.permissions,
     })
     .from(connections)
     .innerJoin(devices, eq(devices.id, connections.device_id))
+    .leftJoin(
+      deviceAccounts,
+      eq(deviceAccounts.device_id, connections.device_id)
+    )
     .where(
       and(
         eq(connections.device_id, device.id),
@@ -112,18 +118,12 @@ export async function sessionPolicies(
       )
     )
     .all();
-  const policies = await Promise.all(
-    rows.map(async (row) => ({
-      ...(await policyFor(env, row.id)),
-      expiresAt: epochMs(row.expires_at),
-    }))
-  );
   return json(
     sessionPoliciesSchema.parse({
-      policies: policies.map((p) => ({
-        authority: p.authority,
-        expiresAt: p.expiresAt ?? null,
-        permissions: p.permissions,
+      policies: rows.map((row) => ({
+        authority: row.id,
+        expiresAt: epochMs(row.expires_at),
+        permissions: effectivePermissions(row),
       })),
     })
   );

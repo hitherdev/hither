@@ -43,6 +43,22 @@ test("sessions", async () => {
         args,
         policy: p,
       });
+    const partial = await module.execSession(
+      {
+        id: crypto.randomUUID(),
+        operation: "shell.exec",
+        args: {
+          command: 'node -e "process.stdout.write(Buffer.from([0xe2]))"',
+        },
+        policy,
+      },
+      async () => {}
+    );
+    assert.deepEqual(
+      [partial.status, partial.cursor, partial.more, partial.stdout],
+      ["completed", 1, false, "�"],
+      "a command ending mid-character drains without looping on the same cursor"
+    );
     const { sessionId } = await call("shell.start", {
       command: "read answer; printf 'answer:%s' \"$answer\"",
     });
@@ -54,7 +70,7 @@ test("sessions", async () => {
     const waiting = call("shell.read", { sessionId, waitMs: 2000 });
     await call("shell.write", { sessionId, input: "hello\n" });
     const output = await waiting;
-    assert.equal(output.data, "answer:hello");
+    assert.equal(output.stdout, "answer:hello");
     assert.equal(output.cursor, 12);
     assert.equal(output.bytesDropped, 0);
     const page = await call("shell.read", {
@@ -62,7 +78,7 @@ test("sessions", async () => {
       cursor: 0,
       maxBytes: 4,
     });
-    assert.equal(page.data, "answ");
+    assert.equal(page.stdout, "answ");
     assert.equal(page.cursor, 4);
     assert.equal(page.more, true);
     assert.equal(
@@ -72,7 +88,7 @@ test("sessions", async () => {
           cursor: page.cursor,
           maxBytes: 4,
         })
-      ).data,
+      ).stdout,
       "er:h"
     );
     await assert.rejects(
@@ -300,6 +316,161 @@ test("sessions", async () => {
     );
     revokeSessions("listed");
 
+    // A rejected write never reaches the process.
+    const asking = await call("shell.start", {
+      command: "read answer; printf 'received:%s' \"$answer\"",
+    });
+    await assert.rejects(
+      call("shell.write", {
+        sessionId: asking.sessionId,
+        input: "early\n",
+        cursor: 9999,
+      }),
+      /invalid_cursor/
+    );
+    await assert.rejects(
+      call("shell.write", { sessionId: asking.sessionId, input: "" }),
+      /input_required/,
+      "write sends input; read waits for output"
+    );
+    const delivered = await call("shell.write", {
+      sessionId: asking.sessionId,
+      input: "late\n",
+    });
+    assert.equal(
+      delivered.stdout,
+      "received:late",
+      "the refused write sent nothing to stdin"
+    );
+
+    // Output past one page stays discoverable and drains with read.
+    const large = await call("shell.start", {
+      command: "printf '%100000s' end; read answer",
+    });
+    const largeWrite = await call("shell.write", {
+      sessionId: large.sessionId,
+      input: "go\n",
+      cursor: 0,
+      yieldMs: 5000,
+    });
+    assert.equal(largeWrite.more, true, "write reports output beyond its page");
+    let drained = largeWrite.stdout;
+    let largePage = largeWrite;
+    while (largePage.more) {
+      largePage = await call("shell.read", {
+        sessionId: large.sessionId,
+        cursor: largePage.cursor,
+        waitMs: 5000,
+      });
+      drained += largePage.stdout;
+    }
+    if (largePage.status === "running") {
+      largePage = await call("shell.read", {
+        sessionId: large.sessionId,
+        cursor: largePage.cursor,
+        waitMs: 5000,
+      });
+    }
+    assert.equal(largePage.status, "completed");
+    assert.equal(drained.length, 100_000);
+    assert.ok(drained.endsWith("end"));
+    assert.equal(largePage.cursor, 100_000);
+
+    // Reads return streams separately, gather a burst, and end at exit.
+    const burst = await call("shell.start", {
+      command:
+        "printf a; sleep 0.05; printf b >&2; sleep 0.05; printf c; sleep 60",
+    });
+    const gathered = await call("shell.read", {
+      sessionId: burst.sessionId,
+      waitMs: 5000,
+    });
+    assert.deepEqual(
+      [gathered.stdout, gathered.stderr, gathered.data],
+      ["ac", "b", undefined],
+      "one read gathers a burst, one copy per stream"
+    );
+    assert.equal(gathered.more, false);
+    await call("shell.kill", { sessionId: burst.sessionId });
+    const exitedAt = performance.now();
+    const ended = await call("shell.read", {
+      sessionId: burst.sessionId,
+      waitMs: 20_000,
+    });
+    assert.equal(ended.status, "killed");
+    assert.ok(
+      performance.now() - exitedAt < 1000,
+      "a read of an ended session returns at once"
+    );
+
+    // Exec keeps multi-byte characters whole across pipe chunks and pages.
+    const wide = "€".repeat(300_000);
+    const exec = await module.execSession(
+      {
+        id: crypto.randomUUID(),
+        operation: "shell.exec",
+        args: {
+          command: `node -e "process.stdout.write('€'.repeat(300000))"`,
+          yieldMs: 20_000,
+        },
+        policy,
+      },
+      async () => {}
+    );
+    assert.equal(exec.status, "completed");
+    let execOutput = exec.stdout;
+    let execPage = exec;
+    while (execPage.more) {
+      execPage = await call("shell.read", {
+        sessionId: exec.sessionId,
+        cursor: execPage.cursor,
+      });
+      execOutput += execPage.stdout;
+    }
+    assert.equal(execOutput.length, wide.length);
+    assert.equal(execOutput, wide, "no character is split or replaced");
+    const overflow = await module.execSession(
+      {
+        id: crypto.randomUUID(),
+        operation: "shell.exec",
+        args: {
+          command: `node -e "process.stdout.write('x'.repeat(1500000) + 'tail')"`,
+          yieldMs: 20_000,
+        },
+        policy,
+      },
+      async () => {}
+    );
+    assert.equal(overflow.bytesDropped, 500_004, "dropped output is counted");
+    let overflowTail = overflow.stdout;
+    let overflowPage = overflow;
+    while (overflowPage.more) {
+      overflowPage = await call("shell.read", {
+        sessionId: overflow.sessionId,
+        cursor: overflowPage.cursor,
+      });
+      overflowTail += overflowPage.stdout;
+    }
+    assert.equal(overflowTail.length, 1_000_000);
+    assert.ok(overflowTail.endsWith("tail"), "the newest output is retained");
+    const queued = await module.execSession(
+      {
+        id: crypto.randomUUID(),
+        operation: "shell.exec",
+        args: {
+          command: `node -e "process.stdout.write('q'.repeat(700000))"`,
+        },
+        policy,
+        queuedTerminal: true,
+      },
+      async () => {}
+    );
+    assert.deepEqual(
+      [queued.status, queued.stdout.length, queued.more],
+      ["completed", 700_000, false],
+      "a queued command returns all retained output at exit"
+    );
+
     // Background jobs end with their session's shell.
     if (process.platform !== "win32") {
       const background = await call("shell.start", {
@@ -313,10 +484,10 @@ test("sessions", async () => {
           cursor: shell.cursor,
           waitMs: 2000,
         });
-        output += shell.data;
+        output += shell.stdout;
       }
       const pid = Number(output.trim());
-      assert.ok(pid > 0, shell.data);
+      assert.ok(pid > 0, output);
       const gone = Date.now() + 2000;
       let alive = true;
       // oxlint-disable-next-line hither/no-polling-loop-in-tests -- No OS event notifies exit of an unrelated grandchild PID.
@@ -342,4 +513,33 @@ test("sessions", async () => {
     await rm(state, { recursive: true, force: true });
   }
   console.log("session lifecycle passed");
+});
+
+test("output pages keep each stream's characters whole", async () => {
+  const { OutputBuffer } = await import("../../src/helper/terminal/output.ts");
+  const output = new OutputBuffer();
+  const euro = Buffer.from("€");
+  output.append(euro.subarray(0, 2));
+  output.append(Buffer.from("x"), "stderr");
+  assert.deepEqual(
+    output.read(0),
+    { stdout: "", stderr: "", cursor: 0, bytesDropped: 0, more: false },
+    "a partial character must not send a reader back to the same cursor"
+  );
+  output.append(euro.subarray(2));
+  assert.deepEqual(output.read(0), {
+    stdout: "€",
+    stderr: "x",
+    cursor: 4,
+    bytesDropped: 0,
+    more: false,
+  });
+  const small = new OutputBuffer(8);
+  small.append(Buffer.from("€abc€"));
+  assert.deepEqual(
+    small.read(0),
+    { stdout: "abc€", stderr: "", cursor: 9, bytesDropped: 3, more: false },
+    "discarded output is counted from the requested cursor"
+  );
+  assert.throws(() => small.read(10), /invalid_cursor/);
 });
