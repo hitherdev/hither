@@ -1,7 +1,122 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { on, once } from "node:events";
+import { createServer } from "node:http";
 import { join } from "node:path";
+
+export async function testOAuthRedirectBrowser({ origin, state, cookie }) {
+  // Model a hosted callback that redirects once more to the app, as Gemini does.
+  let returned = false;
+  let callbackUrl;
+  const app = createServer((_request, response) => {
+    returned = true;
+    response.end("OAuth return finished");
+  });
+  const callback = createServer((request, response) => {
+    callbackUrl = new URL(request.url, "http://127.0.0.1");
+    response.writeHead(302, {
+      Location: `http://127.0.0.1:${app.address().port}/finished`,
+    });
+    response.end();
+  });
+  try {
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    callback.listen(0, "127.0.0.1");
+    await once(callback, "listening");
+    const redirectUri = `http://127.0.0.1:${callback.address().port}/callback`;
+    const registration = await fetch(`${origin}/api/auth/oauth2/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Redirecting app",
+        redirect_uris: [redirectUri],
+      }),
+    });
+    assert.equal(registration.status, 201);
+    const { client_id: clientId } = await registration.json();
+    const verifier = randomBytes(32).toString("base64url");
+    const start = await fetch(
+      `${origin}/api/auth/oauth2/authorize?${new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        code_challenge_method: "S256",
+        code_challenge: createHash("sha256")
+          .update(verifier)
+          .digest("base64url"),
+        scope: "mcp",
+        resource: `${origin}/mcp`,
+        state: "redirect-browser-state",
+      })}`,
+      { redirect: "manual" }
+    );
+    assert.equal(start.status, 302);
+    await withBrowser(state, "oauth-redirect-browser", async (client) => {
+      await client.setCookies(cookie, origin);
+      await client.navigate(
+        new URL(start.headers.get("Location"), origin).href
+      );
+      await client.wait('button[value="allow"]');
+      await assertArmed(client, 'button[value="allow"]');
+      const submission = await client.evaluate(`(() => {
+        const button = document.querySelector("button[value=allow]");
+        const form = button.form;
+        let count = 0;
+        form.addEventListener("submit", () => { count++; });
+        button.click();
+        button.click();
+        return {
+          disabled: button.disabled,
+          count,
+          decision: new FormData(form).get("decision"),
+        };
+      })()`);
+      assert.deepEqual(
+        submission,
+        { disabled: true, count: 1, decision: "allow" },
+        "Rapid double clicks submit one approval and preserve the decision"
+      );
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (returned) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(
+        returned,
+        "The first Connect click must finish a cross-origin callback redirect chain"
+      );
+    });
+    assert.equal(
+      callbackUrl.searchParams.get("state"),
+      "redirect-browser-state"
+    );
+    const exchange = await fetch(`${origin}/api/auth/oauth2/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code: callbackUrl.searchParams.get("code"),
+        code_verifier: verifier,
+        resource: `${origin}/mcp`,
+      }),
+    });
+    assert.equal(exchange.status, 200, await exchange.clone().text());
+  } finally {
+    await Promise.all(
+      [app, callback].map(
+        async (server) => await new Promise((resolve) => server.close(resolve))
+      )
+    );
+  }
+  console.log(
+    "PASS: first OAuth approval returns through a cross-origin callback redirect chain"
+  );
+}
 
 export async function testSignInBrowser({
   consentUrl,
@@ -191,6 +306,17 @@ function debuggerPage(socket) {
         `(${submit.toString()})(${JSON.stringify(values)}, ${requestSubmit})`
       ),
     cookies: async () => (await send("Network.getCookies")).cookies,
+    setCookies: async (cookie, url) => {
+      for (const entry of cookie.split("; ")) {
+        const separator = entry.indexOf("=");
+        await send("Network.setCookie", {
+          name: entry.slice(0, separator),
+          value: entry.slice(separator + 1),
+          url,
+          secure: true,
+        });
+      }
+    },
     clearCookies: async () => await send("Network.clearBrowserCookies"),
   };
 }
