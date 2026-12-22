@@ -398,7 +398,7 @@ function pasteCode(value) {
   );
 }
 
-/** @param {{ consentUrl: string, origin: string, adminToken: string }} options The isolated Worker and OAuth request. */
+/** @param {{ consentUrl: string, origin: string, adminToken: string }} options - The isolated Worker and OAuth request. */
 async function exerciseSignIn(page, options) {
   const { consentUrl, origin } = options;
   const email = "browser-sign-up@example.com";
@@ -553,9 +553,9 @@ async function exerciseGoogleBadge(page, origin) {
   console.log("PASS: a stored Google method marks the Google button");
 }
 
-/** @param {{ origin: string, adminToken: string }} options The isolated Worker.
- * @param {string} email The recipient.
- * @param {string} heading The code email heading.
+/** @param {{ origin: string, adminToken: string }} options - The isolated Worker.
+ * @param {string} email - The recipient.
+ * @param {string} heading - The code email heading.
  */
 async function capturedCodes({ origin, adminToken }, email, heading) {
   const response = await fetch(`${origin}/__test/setup-emails`, {
@@ -574,7 +574,7 @@ async function capturedCodes({ origin, adminToken }, email, heading) {
   });
 }
 
-/** @param {{ origin: string, adminToken: string }} options The isolated Worker. */
+/** @param {{ origin: string, adminToken: string }} options - The isolated Worker. */
 async function exerciseEmailCode(page, options) {
   const email = "browser-sign-in-code@example.com";
   await page.clearCookies();

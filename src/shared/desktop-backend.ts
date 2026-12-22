@@ -6,7 +6,7 @@ import type { BackendShortcut } from "./backend-shortcut";
 /** The desktop MCP server the helper runs, pinned to the version shortcuts translate for. */
 export const desktopPackage = {
   name: "agent-desktop",
-  version: "1.2.0",
+  version: "1.4.1",
 } as const;
 
 // String lengths are left to the request size limit and the backend.

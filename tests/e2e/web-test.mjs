@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -7,9 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Script } from "node:vm";
 
-import { parse } from "jsonc-parser";
-
 import { availablePort } from "../support/live-agent.mjs";
+import { applyMigrations, localSql } from "../support/local-worker.mjs";
 import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
 import {
   turnstileSiteKey,
@@ -29,41 +28,13 @@ await testCards();
 const state = await mkdtemp(join(tmpdir(), "hither-web-"));
 const port = process.env.HITHER_WEB_PORT ?? String(await availablePort());
 const origin = `http://localhost:${port}`;
-const cli = "node_modules/wrangler/bin/wrangler.js";
-const configPath = join(state, "wrangler.json");
 const adminToken = randomBytes(32).toString("hex");
 let server;
 
-const wrangler = (...args) =>
-  execFileSync(
-    process.execPath,
-    [
-      cli,
-      "--config",
-      "tests/support/wrangler.jsonc",
-      ...args,
-      "--local",
-      "--persist-to",
-      state,
-    ],
-    { encoding: "utf-8", env: { ...process.env, CI: "true" }, stdio: "pipe" }
-  );
 const quote = (value) => `'${value.replaceAll("'", "''")}'`;
-async function sql(command) {
-  const path = join(state, "seed.sql");
-  await writeFile(path, command);
-  return wrangler("d1", "execute", "DB", "--file", path, "--json");
-}
 try {
-  const config = parse(await readFile("wrangler.jsonc", "utf-8"), undefined, {
-    allowTrailingComma: true,
-  });
   const entry = resolve("tests/support/web-worker.mjs");
-  config.main = entry;
-  delete config.$schema;
-  delete config.env;
-  config.d1_databases[0].migrations_dir = resolve("migrations");
-  config.vars = {
+  const vars = {
     ADMIN_TOKEN: adminToken,
     SETUP_EMAIL_FROM: "Hither <connect@device.hither.dev>",
     EMAIL_FROM: "Hither <sign-in@hither.dev>",
@@ -74,8 +45,7 @@ try {
     TURNSTILE_SITE_KEY: turnstileSiteKey,
     TURNSTILE_SECRET_KEY: turnstileSecretKey,
   };
-  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
-  wrangler("d1", "migrations", "apply", "DB");
+  applyMigrations(state);
   server = spawn(
     process.execPath,
     ["node_modules/vite/bin/vite.js", "dev", "--port", port, "--strictPort"],
@@ -83,8 +53,8 @@ try {
       env: {
         ...process.env,
         HITHER_WEB_STATE: state,
-        HITHER_WEB_CONFIG: configPath,
         HITHER_WEB_TEST_ENTRY: entry,
+        HITHER_WEB_TEST_VARS: JSON.stringify(vars),
       },
       stdio: ["ignore", "pipe", "pipe"],
     }
@@ -392,7 +362,8 @@ try {
   const otp = "834921";
   const now = Date.now();
   const value = `${createHash("sha256").update(otp).digest("base64url")}:0`;
-  await sql(
+  localSql(
+    state,
     `INSERT INTO auth_verification(id,identifier,value,expiresAt,createdAt,updatedAt) VALUES ('web-test-otp', 'sign-in-otp-${email}', '${value}', ${quote(new Date(now + 300_000).toISOString())}, ${quote(new Date(now).toISOString())}, ${quote(new Date(now).toISOString())});`
   );
   const login = await fetch(`${origin}/api/auth/sign-in/email-otp`, {
@@ -859,13 +830,12 @@ try {
     const removed = await fetch(`${origin}${path}`, { method: "POST" });
     assert.equal(removed.status, 404, await removed.text());
   }
-  const activeConnections = JSON.parse(
-    await sql(
-      "SELECT COUNT(*) AS count FROM connections WHERE status='active';"
-    )
+  const [activeConnections] = localSql(
+    state,
+    "SELECT COUNT(*) AS count FROM connections WHERE status='active';"
   );
   assert.equal(
-    activeConnections[0].results[0].count,
+    activeConnections.count,
     0,
     "Sign-in and SSR must not approve computer connections"
   );

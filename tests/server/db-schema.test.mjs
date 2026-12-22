@@ -14,11 +14,12 @@ import { DatabaseSync } from "node:sqlite";
 
 import { test } from "vite-plus/test";
 
+import { applyMigrations } from "../support/local-worker.mjs";
+
 test("db schema", async () => {
   const directory = await mkdtemp(join(tmpdir(), "hither-drizzle-schema-"));
   const node = process.execPath;
   const kit = resolve("node_modules/drizzle-kit/bin.js");
-  const wrangler = resolve("node_modules/wrangler/bin/wrangler.js");
   const expected = new DatabaseSync(":memory:");
   let actual;
   function normalizeSQL(value) {
@@ -84,47 +85,15 @@ test("db schema", async () => {
     }
     return checks.toSorted((a, b) => a.localeCompare(b));
   }
-  const migrationDir = join(directory, "migrations");
-  const config = join(directory, "wrangler.json");
-  function applyMigrations() {
-    execFileSync(
-      node,
-      [
-        wrangler,
-        "d1",
-        "migrations",
-        "apply",
-        "DB",
-        "--config",
-        config,
-        "--local",
-        "--persist-to",
-        directory,
-      ],
-      { stdio: "pipe", env: { ...process.env, CI: "true" } }
-    );
-  }
 
   try {
-    await cp("migrations", migrationDir, { recursive: true });
-    await writeFile(
-      config,
-      JSON.stringify({
-        name: "hither-schema-test",
-        d1_databases: [
-          {
-            binding: "DB",
-            database_name: "hither-local",
-            database_id: "00000000-0000-0000-0000-000000000000",
-            migrations_dir: "migrations",
-          },
-        ],
-      })
-    );
-    applyMigrations();
+    applyMigrations(directory);
     const files = await readdir(directory, { recursive: true });
     const sqlite = files.find(
-      (file) => file.endsWith(".sqlite") && file.includes("d1")
+      (file) =>
+        file.includes("d1") &&
+        file.endsWith(".sqlite") &&
+        !file.endsWith("metadata.sqlite")
     );
     assert.ok(
       sqlite,

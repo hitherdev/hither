@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { availablePort } from "../support/live-agent.mjs";
+import { applyMigrations, startLocalWorker } from "../support/local-worker.mjs";
 import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
 import { turnstileSiteKey, turnstileSecretKey } from "../support/turnstile.mjs";
 
@@ -31,12 +32,12 @@ if (unknown.length > 0) {
 }
 await assertLandingPreloads();
 const state = await mkdtemp(join(tmpdir(), "hither-integration-"));
-const cli = "node_modules/wrangler/bin/wrangler.js";
 const port = process.env.HITHER_TEST_PORT ?? String(await availablePort());
 const url = `http://127.0.0.1:${port}`;
 
 async function assertLandingPreloads() {
-  const dir = "dist/server/assets";
+  const output = ".cloudflare/output/v1/workers/default";
+  const dir = `${output}/bundle/assets`;
   const manifest = (await readdir(dir)).find((file) =>
     file.startsWith("_tanstack-start-manifest_")
   );
@@ -54,7 +55,7 @@ async function assertLandingPreloads() {
   );
   assert.ok(scripts.some((path) => path.startsWith("/assets/vendor-")));
   for (const path of scripts) {
-    const script = await readFile(`dist/client${path}`, "utf-8");
+    const script = await readFile(`${output}/assets${path}`, "utf-8");
     assert.doesNotMatch(script, /ZodError|ZodString/, `No Zod in ${path}`);
   }
   for (const route of ["/docs/$guide", "/dashboard"]) {
@@ -92,75 +93,23 @@ try {
       codeSplitting: false,
     }
   );
-  execFileSync(
-    process.execPath,
-    [
-      cli,
-      "--config",
-      "tests/support/wrangler.jsonc",
-      "d1",
-      "migrations",
-      "apply",
-      "DB",
-      "--local",
-      "--persist-to",
-      state,
-    ],
-    { stdio: "pipe", env: { ...process.env, CI: "true" } }
-  );
-  server = spawn(
-    process.execPath,
-    [
-      cli,
-      "dev",
-      worker,
-      "--config",
-      "tests/support/wrangler.jsonc",
-      "--local",
-      "--assets",
-      assets,
-      "--ip",
-      "127.0.0.1",
-      "--port",
-      port,
-      "--persist-to",
-      state,
-      "--var",
-      "ADMIN_TOKEN:local-agent-test-admin",
-      "--var",
-      "FEEDBACK_GITHUB_TOKEN:fixture-feedback-token",
-      "--var",
-      `BETTER_AUTH_URL:${url}`,
-      "--var",
-      `BETTER_AUTH_SECRET:${randomBytes(32).toString("hex")}`,
-      "--var",
-      `TURNSTILE_SITE_KEY:${turnstileSiteKey}`,
-      "--var",
-      `TURNSTILE_SECRET_KEY:${turnstileSecretKey}`,
-      "--var",
-      "HITHER_MCP_WEBHOOK_ALLOWED_HOSTS:127.0.0.1,localhost",
-      "--log-level",
-      "warn",
-    ],
-    { stdio: "inherit" }
-  );
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${url}/health`)).ok) {
-        break;
-      }
-    } catch {
-      /* Wait for local startup. */
-    }
-    if (server.exitCode !== null) {
-      throw new Error("Wrangler exited before readiness");
-    }
-    if (Date.now() > deadline) {
-      throw new Error("Wrangler did not become ready");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+  applyMigrations(state);
+  server = await startLocalWorker({
+    script: worker,
+    assets,
+    port,
+    state,
+    vars: {
+      ADMIN_TOKEN: "local-agent-test-admin",
+      FEEDBACK_GITHUB_TOKEN: "fixture-feedback-token",
+      BETTER_AUTH_URL: url,
+      BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+      TURNSTILE_SITE_KEY: turnstileSiteKey,
+      TURNSTILE_SECRET_KEY: turnstileSecretKey,
+      HITHER_MCP_WEBHOOK_ALLOWED_HOSTS: "127.0.0.1,localhost",
+    },
+  });
+  assert.ok((await fetch(`${url}/health`)).ok, "The local Worker is healthy");
   for (const name of selected) {
     const suite = spawn(process.execPath, [suites[name]], {
       env: {
@@ -177,9 +126,6 @@ try {
     }
   }
 } finally {
-  if (server && server.exitCode === null) {
-    server.kill();
-    await once(server, "exit");
-  }
+  await server?.dispose();
   await rm(state, { recursive: true, force: true });
 }

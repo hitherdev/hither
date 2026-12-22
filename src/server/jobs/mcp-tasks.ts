@@ -1,17 +1,12 @@
-/* oxlint-disable typescript/no-deprecated -- Explicit legacy task interop and the SDK low-level handler hook are required for tasks. */
+/* oxlint-disable typescript/no-deprecated -- Explicit legacy task interop is required for tasks. */
 import {
-  McpServer,
-  Server,
   ProtocolError,
   ProtocolErrorCode,
   MissingRequiredClientCapabilityError,
 } from "@modelcontextprotocol/server";
 import type {
-  Implementation,
-  ServerOptions,
+  McpServer,
   ServerContext,
-  JSONRPCRequest,
-  Result,
   CallToolResult,
   Task,
 } from "@modelcontextprotocol/server";
@@ -90,75 +85,33 @@ async function modernTask(env: Env, actor: Actor, taskId: string) {
   return details;
 }
 
-class JobTaskServer extends Server {
-  private readonly env: Env;
-  private readonly actor: Actor;
-  constructor(
-    info: Implementation,
-    options: ServerOptions,
-    env: Env,
-    actor: Actor
-  ) {
-    super(info, options);
-    this.env = env;
-    this.actor = actor;
-  }
-
-  protected override _wrapHandler(
-    method: string,
-    handler: (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result>
-  ) {
-    const ordinary = super._wrapHandler(method, handler);
-    if (method !== "tools/call") {
-      return ordinary;
-    }
-    return async (
-      request: JSONRPCRequest,
-      ctx: ServerContext
-    ): Promise<Result> => {
-      if (
-        request.params?.name !== "jobs" ||
-        (request.params.arguments as { action?: unknown } | undefined)
-          ?.action !== "wait"
-      ) {
-        return await ordinary(request, ctx);
-      }
-      const input = jobIdInput.parse(request.params.arguments);
-      if (ctx.mcpReq.envelope && supportsTasks(ctx)) {
-        return {
-          resultType: "task",
-          ...(await modernTask(this.env, this.actor, input.jobId)),
-        };
-      }
-      if (!ctx.mcpReq.envelope && request.params.task) {
-        return {
-          task: jobTask(await inspectJobStatus(this.env, this.actor, input)),
-        };
-      }
-      return await ordinary(request, ctx);
-    };
-  }
-}
-
-/** The SDK's handler hook keeps task dispatch outside ordinary tool-result validation. */
-export class JobMcpServer extends McpServer {
-  override readonly server: JobTaskServer;
-  constructor(
-    info: Implementation,
-    options: ServerOptions,
-    env: Env,
-    actor: Actor
-  ) {
-    super(info, options);
-    this.server = new JobTaskServer(info, options, env, actor);
-  }
-}
-
 export function registerJobTasks(
   server: McpServer,
   env: Env,
   actor: Actor
 ): void {
+  server.server.use("tools/call", async (request, ctx, next) => {
+    if (
+      request.params?.name !== "jobs" ||
+      (request.params.arguments as { action?: unknown } | undefined)?.action !==
+        "wait"
+    ) {
+      return await next(request, ctx);
+    }
+    const input = jobIdInput.parse(request.params.arguments);
+    if (ctx.mcpReq.envelope && supportsTasks(ctx)) {
+      return {
+        resultType: "task",
+        ...(await modernTask(env, actor, input.jobId)),
+      };
+    }
+    if (!ctx.mcpReq.envelope && request.params.task) {
+      return {
+        task: jobTask(await inspectJobStatus(env, actor, input)),
+      };
+    }
+    return await next(request, ctx);
+  });
   server.server.setRequestHandler(
     "tasks/get",
     { params: taskIdInput },

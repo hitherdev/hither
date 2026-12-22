@@ -110,6 +110,13 @@ async function checkDesktop(name: string): Promise<void> {
       "desktop_session_reserved: The helper owns the desktop session that draws your cursor. Call desktop_cursor_overlay_disable to hide the cursor."
     );
   }
+  // Desktop access covers this screen. Sandboxes install software on the
+  // machine and keep running after access ends.
+  if (name.startsWith("desktop_sandbox_")) {
+    throw new Error(
+      "desktop_sandbox_not_allowed: Desktop access doesn't include creating or running sandboxes."
+    );
+  }
   if (
     process.platform === "linux" &&
     !process.env.DISPLAY &&

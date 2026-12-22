@@ -50,6 +50,7 @@ const knownErrors = new Set([
   "desktop_accessibility_required",
   "desktop_graphical_session_required",
   "desktop_platform_unsupported",
+  "desktop_sandbox_not_allowed",
   "desktop_screen_recording_required",
   "desktop_session_reserved",
   "destination_is_directory",

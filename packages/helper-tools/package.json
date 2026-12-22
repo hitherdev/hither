@@ -3,7 +3,7 @@
   "private": true,
   "description": "Third-party tools shipped inside every helper release. Versions must match src/shared/browser-backend.ts and src/shared/desktop-backend.ts.",
   "dependencies": {
-    "agent-desktop": "1.2.0",
-    "chrome-devtools-mcp": "1.10.1"
+    "agent-desktop": "1.4.1",
+    "chrome-devtools-mcp": "1.17.0"
   }
 }

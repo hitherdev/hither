@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cloudflare } from "@cloudflare/vite-plugin";
+import type { CloudflareConfig } from "@cloudflare/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -80,6 +81,37 @@ export const { renderToReadableStream, resume, version } = server;`
   };
 }
 
+/**
+ * The local Worker with the web test's entry and variables. Drops declared
+ * secrets, so a developer's `.dev.vars` never reaches the test.
+ */
+function testConfig(config: CloudflareConfig): CloudflareConfig {
+  const vars = JSON.parse(process.env.HITHER_WEB_TEST_VARS!) as Record<
+    string,
+    string
+  >;
+  return {
+    ...config,
+    worker: {
+      ...config.worker,
+      entrypoint: process.env.HITHER_WEB_TEST_ENTRY,
+      env: {
+        ...Object.fromEntries(
+          Object.entries(config.worker.env ?? {}).filter(
+            ([, binding]) => binding.type !== "secret"
+          )
+        ),
+        ...Object.fromEntries(
+          Object.entries(vars).map(([name, value]) => [
+            name,
+            { type: "text" as const, value },
+          ])
+        ),
+      },
+    },
+  };
+}
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -113,9 +145,9 @@ export default defineConfig({
           // to it would need Cloudflare credentials during the build, and no
           // prerendered page uses it. Deployed bindings are unaffected.
           remoteBindings: false,
-          ...(process.env.HITHER_WEB_CONFIG
-            ? { configPath: process.env.HITHER_WEB_CONFIG }
-            : {}),
+          // worker-configuration.d.ts holds the runtime types.
+          types: { generate: false },
+          ...(process.env.HITHER_WEB_TEST_VARS ? { config: testConfig } : {}),
           ...(process.env.HITHER_WEB_STATE
             ? { persistState: { path: process.env.HITHER_WEB_STATE } }
             : {}),
@@ -210,7 +242,7 @@ export default defineConfig({
     ignorePatterns: [
       ...(ultraciteFmt.ignorePatterns ?? []),
       "dist/**",
-      ".wrangler/**",
+      ".cloudflare/**",
       "plugins/*/skills/**",
       "drizzle-migrations/**/snapshot.json",
     ],
@@ -229,7 +261,7 @@ export default defineConfig({
     ignorePatterns: [
       ...(core.ignorePatterns ?? []),
       "dist/**",
-      ".wrangler/**",
+      ".cloudflare/**",
       "web/routeTree.gen.ts",
       "src/server/card-html.ts",
     ],

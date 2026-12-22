@@ -1,5 +1,6 @@
-import type { McpServer, ServerOptions } from "@modelcontextprotocol/server";
+import type { ServerOptions } from "@modelcontextprotocol/server";
 import {
+  McpServer,
   createMcpHandler,
   isLegacyRequest,
   WebStandardStreamableHTTPServerTransport,
@@ -12,10 +13,9 @@ import type { Actor } from "./agents/access";
 import { syncMcpAgent } from "./agents/sync";
 import { inspectEventRequest, registerEvents } from "./events/mcp-events";
 import { maxRequestBytes, readRequestBytes } from "./http";
-import { JobMcpServer } from "./jobs/mcp-tasks";
 import { registerCards } from "./mcp-cards";
 import { registerToolGroups } from "./mcp-groups";
-import { registerGuides } from "./mcp-guides";
+import { registerGuides, skillsExtension } from "./mcp-guides";
 
 /** Reported in MCP initialize and in the public server card. */
 export const mcpServerInfo = { name: "hither", version: "0.2.0" };
@@ -158,15 +158,11 @@ function createMcpServer(
   authCheckedAt: number,
   era: McpEra
 ): McpServer {
-  const server = new JobMcpServer(
-    mcpServerMetadata(publicOrigin),
-    {
-      capabilities: serverCapabilities(era),
-      instructions: mcpInstructions,
-    },
-    env,
-    actor
-  );
+  const server = new McpServer(mcpServerMetadata(publicOrigin), {
+    capabilities: serverCapabilities(era),
+    instructions: mcpInstructions,
+    extensions: [skillsExtension(env.ASSETS, publicOrigin)],
+  });
   registerCards(server);
   registerGuides(server, env, publicOrigin);
   registerToolGroups(server, env, actor, publicOrigin);

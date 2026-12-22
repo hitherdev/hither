@@ -19,11 +19,11 @@ interface AuthSecrets {
   HITHER_MCP_WEBHOOK_ALLOWED_HOSTS?: string;
 }
 
-// Declaration merging adds the auth secrets to Wrangler's generated Env types.
+// Declaration merging adds the auth secrets to the generated Env types.
 // oxlint-disable-next-line typescript/no-empty-interface, typescript/no-empty-object-type
 interface WorkerEnv extends AuthSecrets {}
 declare namespace Cloudflare {
-  // oxlint-disable-next-line typescript/no-empty-interface, typescript/no-empty-object-type -- Declaration merging adds AuthSecrets to Wrangler's Env.
+  // oxlint-disable-next-line typescript/no-empty-interface, typescript/no-empty-object-type -- Declaration merging adds AuthSecrets to the generated Env.
   interface Env extends AuthSecrets {}
 }
 

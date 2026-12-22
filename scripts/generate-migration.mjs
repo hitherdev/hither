@@ -30,5 +30,5 @@ if (added.length === 1) {
     `${String(next).padStart(4, "0")}_${name}.sql`
   );
   await copyFile(join(history, added[0].name, "migration.sql"), destination, 1);
-  console.log(`Wrangler migration: ${destination}`);
+  console.log(`D1 migration: ${destination}`);
 }
