@@ -173,13 +173,15 @@ try {
   // this build over it must leave only this build running.
   const published = await fetch("https://hither.dev/downloads/latest.json");
   const manifest = JSON.parse((await published.json()).manifest);
-  const { file } = manifest.targets[`darwin-${process.arch}`];
+  // A release that skipped Intel Macs names the version they stayed on.
+  const { file, version: previousVersion = manifest.version } =
+    manifest.targets[`darwin-${process.arch}`];
   const previousZip = join(directory, "previous.zip");
   await writeFile(
     previousZip,
     Buffer.from(
       await (
-        await fetch(`https://hither.dev/downloads/${manifest.version}/${file}`)
+        await fetch(`https://hither.dev/downloads/${previousVersion}/${file}`)
       ).arrayBuffer()
     )
   );
@@ -310,7 +312,7 @@ try {
   const thisVersion = info("CFBundleShortVersionString");
   try {
     hither(previousApp, ["service", "install"]);
-    const before = await serviceStatus(manifest.version);
+    const before = await serviceStatus(previousVersion);
     hither(moved, ["service", "install"]);
     const after = await serviceStatus(thisVersion);
     assert.notEqual(after.pid, before.pid);
