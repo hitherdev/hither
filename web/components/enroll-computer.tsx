@@ -34,8 +34,9 @@ function useEnrollmentSaved(
       return result;
     },
     enabled: open && id !== null && !known,
+    // No answer yet, including a failed first request, keeps asking too.
     refetchInterval: (query) =>
-      query.state.data?.state === "pending" ? 3000 : false,
+      (query.state.data?.state ?? "pending") === "pending" ? 3000 : false,
     retry: 1,
   });
   return known || status.data?.state === "saved";

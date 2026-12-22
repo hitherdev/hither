@@ -328,6 +328,34 @@ test("do jobs edge cases", async () => {
     "a reused ID is still refused"
   );
 
+  // Calls prune the log in batches of 100. A backlog keeps draining on the
+  // next calls; only a finished sweep waits an hour.
+  ctx.storage.sql.exec(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250)
+     INSERT INTO calls(id,agent_id,operation,kind,status,started_at)
+     SELECT 'stale.' || i, ?, 'files.read', 'direct', 'completed', ? FROM n`,
+    identity.agentId,
+    Date.now() - 31 * 86_400_000
+  );
+  const staleCalls = () =>
+    ctx.storage.sql
+      .exec("SELECT count(*) AS n FROM calls WHERE id LIKE 'stale.%'")
+      .toArray()[0].n;
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: Date.now() + 61 * 60_000,
+  });
+  try {
+    const left = [];
+    for (let i = 0; i < 3; i++) {
+      await directRead(randomUUID());
+      left.push(staleCalls());
+    }
+    assert.deepEqual(left, [150, 50, 0]);
+  } finally {
+    vi.useRealTimers();
+  }
+
   // Search can use eight seconds, and a cold backend may take as long.
   // Keep each reply inline and acknowledge only calls with a helper receipt.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

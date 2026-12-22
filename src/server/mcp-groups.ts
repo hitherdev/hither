@@ -421,18 +421,15 @@ async function runOnComputer(
   env: Env,
   actor: Actor,
   origin: string,
-  call: ReturnType<typeof operationFor>
+  call: ReturnType<typeof operationFor>,
+  queued: { tool: string; args: Record<string, unknown> }
 ) {
   const reply = await callComputer(env, actor, call, origin);
   if (reply.error === "device_offline") {
     return {
       ...reply,
-      next: "Call jobs with action queue, then jobs with action wait.",
-      queue: {
-        deviceId: reply.deviceId,
-        operation: call.operation,
-        args: call.args,
-      },
+      next: "Call jobs with the arguments in queue, then jobs with action wait.",
+      queue: { action: "queue", deviceId: reply.deviceId, ...queued },
     };
   }
   if (!reply.ok) {
@@ -482,8 +479,16 @@ const machineGroups = Array.from(machineTools, ([name, definitions]) => {
   for (const [verb, definition] of definitions) {
     actions[verb] = action(
       definition.schema,
-      async (input, { env, actor, origin }) =>
-        await runOnComputer(env, actor, origin, operationFor(definition, input))
+      async (input, { env, actor, origin }) => {
+        const { deviceId: _, requestId: __, ...args } = input;
+        return await runOnComputer(
+          env,
+          actor,
+          origin,
+          operationFor(definition, input),
+          { tool: name, args: { action: verb, ...args } }
+        );
+      }
     );
   }
   return group(name, actions, defaultActions[name]);

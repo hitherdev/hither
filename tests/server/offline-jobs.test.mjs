@@ -1029,8 +1029,16 @@ test("offline jobs", async () => {
     path: "/fixture",
   });
   assert.equal(offlineReply.error, "device_offline");
-  assert.equal(offlineReply.queue.operation, "files.read");
   assert.equal(countJobs(), jobsBefore);
+  // The suggested arguments queue the same call as they stand.
+  const suggested = await call(mcp, "jobs", offlineReply.queue);
+  assert.equal(countJobs(), jobsBefore + 1);
+  const [suggestedJob] = jobRows(
+    `SELECT operation, args FROM jobs WHERE id='${suggested.jobId}'`
+  );
+  assert.equal(suggestedJob.operation, "files.read");
+  assert.deepEqual(JSON.parse(suggestedJob.args), { path: "/fixture" });
+  await call(mcp, "jobs", { action: "cancel", jobId: suggested.jobId });
   execute = succeed;
   online = true;
   const overnight = await call(mcp, "jobs", {

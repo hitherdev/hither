@@ -138,6 +138,7 @@ interface PendingReply {
 
 /** Retention cleanup of the call log runs at most this often per wake. */
 const callPruneIntervalMs = 60 * 60 * 1000;
+const callPruneBatch = 100;
 
 const callStatus = sql<
   string | null
@@ -231,7 +232,7 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
   }
 
   /**
-   * Deletes up to 100 call-log rows past retention, at most hourly. Reads
+   * Deletes up to 100 call-log rows past retention, hourly once caught up. Reads
    * hide expired rows on their own, so pruning only reclaims space. A row
    * whose job is still kept stays: it reserves that job's ID.
    */
@@ -239,7 +240,6 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
     if (now < this.callPruneAt) {
       return;
     }
-    this.callPruneAt = now + callPruneIntervalMs;
     const expired = this.callDb
       .select({ id: calls.id })
       .from(calls)
@@ -254,8 +254,16 @@ export class DeviceConnection extends DurableObject<WorkerEnv> {
           )
         )
       )
-      .limit(100);
-    this.callDb.delete(calls).where(inArray(calls.id, expired)).run();
+      .limit(callPruneBatch);
+    const deleted = this.callDb
+      .delete(calls)
+      .where(inArray(calls.id, expired))
+      .returning({ id: calls.id })
+      .all().length;
+    // A full batch may leave more behind, so the next call continues.
+    if (deleted < callPruneBatch) {
+      this.callPruneAt = now + callPruneIntervalMs;
+    }
   }
 
   private report(record: Omit<OperationRecord, "client" | "agentKind">) {
