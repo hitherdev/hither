@@ -2,7 +2,10 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
 
-import { consoleSnapshot } from "../../src/server/console/console";
+import {
+  consoleActivity,
+  consoleSnapshot,
+} from "../../src/server/console/console";
 import { createAuth, authConfigured } from "./auth.server";
 
 async function consoleAccount(env: Env) {
@@ -29,13 +32,18 @@ export const loadConsoleAccount = createServerFn({ method: "GET" }).handler(
 );
 
 export const loadDashboard = createServerFn({ method: "GET" })
-  .validator(z.boolean())
-  .handler(async ({ context: { env }, data: includeSnapshot }) => {
+  .validator(z.object({ snapshot: z.boolean(), activity: z.boolean() }))
+  .handler(async ({ context: { env }, data: include }) => {
     const account = await consoleAccount(env);
-    // The client retries through the console endpoint if the initial snapshot fails.
-    const snapshot =
-      includeSnapshot && account.user
-        ? await consoleSnapshot(env, account.user.id).catch(() => null)
-        : null;
-    return { account, snapshot };
+    const { user } = account;
+    // The client retries through the console endpoints if either fails.
+    const [snapshot, activity] = await Promise.all([
+      include.snapshot && user
+        ? consoleSnapshot(env, user.id).catch(() => null)
+        : null,
+      include.snapshot && include.activity && user
+        ? consoleActivity(env, user.id).catch(() => null)
+        : null,
+    ]);
+    return { account, snapshot, activity };
   });

@@ -159,7 +159,7 @@ test("skills/hither/references/how-it-works.md time limits match live server con
   );
   assert.equal(
     rows.get("A call before it becomes a job"),
-    `${sec(directAnswerFor("files.list"))} seconds, ${sec(directAnswerFor("files.read"))} for reading a file`
+    `${sec(directAnswerFor("files.list"))} seconds, ${sec(directAnswerFor("files.read"))} for file reads, searches, browser and desktop calls`
   );
   const queued = rows.get("Queued work") ?? "";
   assert.match(

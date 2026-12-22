@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 
-import { test } from "vite-plus/test";
+import { test, vi } from "vite-plus/test";
 
 import { credentialFixture } from "../support/credential-fixture.mjs";
 import { workerFixture } from "../support/worker-fixture.mjs";
@@ -241,7 +241,377 @@ test("do jobs edge cases", async () => {
     env.BULK.delete = origDelete;
   }
 
+  // Call-log bookkeeping. A warm logged direct read costs one insert and one
+  // guarded update; its replies, heartbeats and unlogged polls never touch
+  // the job store, and unchanged agent labels are not rewritten.
+  sockets = [newSocket];
+  const statements = [];
+  const exec = ctx.storage.sql.exec.bind(ctx.storage.sql);
+  ctx.storage.sql.exec = (query, ...binds) => {
+    statements.push(query);
+    return exec(query, ...binds);
+  };
+  const owner = {
+    agentId: identity.agentId,
+    grantId: grant,
+    grantExpiresAt: null,
+    telemetry: {
+      grantId: grant,
+      approvedAt: 0,
+      client: "other",
+      agentKind: "account",
+    },
+  };
+  const directRead = async (requestId, frames = []) => {
+    const id = `${device}.${requestId}`;
+    const running = broker.runCall(
+      {
+        id,
+        operation: "files.read",
+        args: { path: "/fixture" },
+        deadline: Date.now() + 30_000,
+      },
+      owner
+    );
+    for (const frame of [
+      ...frames,
+      { id, ok: true, result: { content: "x" } },
+    ]) {
+      await broker.webSocketMessage(newSocket, JSON.stringify(frame));
+    }
+    return JSON.parse(await running);
+  };
+  await directRead(randomUUID());
+  statements.length = 0;
+  const warmId = randomUUID();
+  const warmRead = await directRead(warmId, [
+    { id: `${device}.${warmId}`, ok: true, progress: { status: "running" } },
+  ]);
+  assert.equal(warmRead.ok, true);
+  assert.deepEqual(
+    statements.map((query) => query.split(" ").slice(0, 3).join(" ")),
+    ['insert into "calls"', 'update "calls" set'],
+    `a warm logged read runs two call-log statements, got ${statements.join(" | ")}`
+  );
+  assert.equal(broker.getCall(`${device}.${warmId}`).status, "completed");
+  statements.length = 0;
+  const pollId = `${device}.${randomUUID()}`;
+  const poll = broker.executeOperation({
+    id: pollId,
+    operation: "shell.status",
+    args: {},
+  });
+  for (const frame of [
+    { id: pollId, ok: true, progress: { status: "running" } },
+    { id: pollId, ok: true, result: { sessions: [] } },
+    { id: pollId, ok: true, progress: { status: "running" } },
+  ]) {
+    await broker.webSocketMessage(newSocket, JSON.stringify(frame));
+  }
+  assert.equal(JSON.parse(await poll).ok, true);
+  assert.ok(
+    !newSocket.sent.some(
+      (frame) =>
+        frame.type === "result.delivered" &&
+        [pollId, `${device}.${warmId}`].includes(frame.id)
+    ),
+    "direct reads have no helper receipt to acknowledge"
+  );
+  assert.deepEqual(
+    statements,
+    [],
+    "unlogged polls and stray heartbeats run no SQL"
+  );
+  assert.equal(
+    (await directRead(warmId)).error,
+    "duplicate_request_id",
+    "a reused ID is still refused"
+  );
+
+  // Calls prune the log in batches of 100. A backlog keeps draining on the
+  // next calls; only a finished sweep waits an hour.
+  ctx.storage.sql.exec(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250)
+     INSERT INTO calls(id,agent_id,operation,kind,status,started_at)
+     SELECT 'stale.' || i, ?, 'files.read', 'direct', 'completed', ? FROM n`,
+    identity.agentId,
+    Date.now() - 31 * 86_400_000
+  );
+  const staleCalls = () =>
+    ctx.storage.sql
+      .exec("SELECT count(*) AS n FROM calls WHERE id LIKE 'stale.%'")
+      .toArray()[0].n;
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: Date.now() + 61 * 60_000,
+  });
+  try {
+    const left = [];
+    for (let i = 0; i < 3; i++) {
+      await directRead(randomUUID());
+      left.push(staleCalls());
+    }
+    assert.deepEqual(left, [150, 50, 0]);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // Search can use eight seconds, and a cold backend may take as long.
+  // Keep each reply inline and acknowledge only calls with a helper receipt.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (const [operation, args, receipt] of [
+      ["files.search", { path: "/", query: "test" }, false],
+      ["browser.call", { name: "take_snapshot" }, false],
+      ["desktop.call", { name: "desktop_screenshot" }, false],
+      [
+        "browser.call",
+        { name: "take_screenshot", arguments: { filePath: "a.png" } },
+        true,
+      ],
+      [
+        "desktop.call",
+        { name: "desktop_screenshot", arguments: { output: "a.png" } },
+        true,
+      ],
+      ["browser.call", { name: "click" }, true],
+    ]) {
+      const id = `${device}.${randomUUID()}`;
+      const running = broker.runCall(
+        { id, operation, args, deadline: Date.now() + 30_000 },
+        owner
+      );
+      await vi.advanceTimersByTimeAsync(8500);
+      await broker.webSocketMessage(
+        newSocket,
+        JSON.stringify({ id, ok: true, result: "inline" })
+      );
+      assert.equal(JSON.parse(await running).result, "inline", operation);
+      assert.equal(broker.getCall(id).status, "completed");
+      assert.equal(
+        newSocket.sent.some(
+          (frame) => frame.id === id && frame.type === "result.delivered"
+        ),
+        receipt,
+        args.name
+      );
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // A call still running when the privacy prompt opens becomes a job; its
+  // heartbeats and final reply then reach the job store.
+  const promptId = `${device}.${randomUUID()}`;
+  const prompted = broker.runCall(
+    {
+      id: promptId,
+      operation: "files.read",
+      args: { path: "/fixture" },
+      deadline: Date.now() + 30_000,
+    },
+    owner
+  );
+  await broker.webSocketMessage(
+    newSocket,
+    JSON.stringify({
+      id: promptId,
+      ok: true,
+      progress: { status: "waiting_on_person" },
+    })
+  );
+  assert.equal(JSON.parse(await prompted).ok, true);
+  assert.equal(broker.getJob(promptId, identity.agentId).status, "running");
+  await broker.webSocketMessage(
+    newSocket,
+    JSON.stringify({
+      id: promptId,
+      ok: true,
+      progress: { status: "running" },
+    })
+  );
+  assert.equal(
+    broker.getJob(promptId, identity.agentId).progress.status,
+    "running",
+    "an adopted call's heartbeat reaches its job"
+  );
+  statements.length = 0;
+  await broker.webSocketMessage(
+    newSocket,
+    JSON.stringify({ id: promptId, ok: true, result: { content: "late" } })
+  );
+  await Promise.all(background);
+  assert.equal(
+    statements.filter((query) => query.startsWith('update "calls"')).length,
+    0,
+    "an adopted call never tries to finish as a direct call"
+  );
+  assert.equal(
+    statements.filter((query) =>
+      query.includes('from "jobs" where "jobs"."id" = ?')
+    ).length,
+    1,
+    "the socket stores the job reply once, with no follow-up lookup"
+  );
+  const adopted = broker.getJob(promptId, identity.agentId);
+  assert.equal(adopted.status, "completed");
+  assert.equal(JSON.parse(adopted.reply).result.content, "late");
+  assert.ok(
+    newSocket.sent.some(
+      (frame) => frame.type === "result.delivered" && frame.id === promptId
+    ),
+    "the adopted job's reply is acknowledged once stored"
+  );
+
+  // Recovery settles an uncertain call once; a settled call stays settled.
+  const unsure = `${device}.${randomUUID()}`;
+  broker.reserveCall(unsure, identity.agentId, "files.write");
+  broker.finishCall(unsure, "outcome_unknown");
+  broker.finishCall(unsure, "completed");
+  assert.equal(broker.getCall(unsure).status, "completed");
+  broker.finishCall(unsure, "failed");
+  assert.equal(
+    broker.getCall(unsure).status,
+    "completed",
+    "a settled call is not rewritten"
+  );
+
+  // History hides calls past retention; cleanup is hourly and spares a call
+  // whose job is still kept, since that row reserves the job's ID.
+  const old = Date.now() - 31 * 86_400_000;
+  const oldPlain = `${device}.${randomUUID()}`;
+  const oldJob = `${device}.${randomUUID()}`;
+  exec(
+    "INSERT INTO calls(id,agent_id,operation,kind,status,started_at) VALUES(?,?,'files.read','direct','completed',?),(?,?,'shell.exec','job',NULL,?)",
+    oldPlain,
+    identity.agentId,
+    old,
+    oldJob,
+    identity.agentId,
+    old
+  );
+  exec(
+    "INSERT INTO jobs(id,agent_id,grant_id,operation,args,status,submitted_at,expires_at,dispatched_at,updated_at,retain_until) VALUES(?,?,?,'shell.exec',NULL,'running',?,?,?,?,?)",
+    oldJob,
+    identity.agentId,
+    grant,
+    old,
+    Date.now() + 3_600_000,
+    old,
+    Date.now(),
+    Date.now() + 7_200_000
+  );
+  const visible = new Set(
+    broker.listCalls(identity.agentId).map((row) => row.id)
+  );
+  assert.ok(!visible.has(oldPlain) && !visible.has(oldJob));
+  assert.ok(broker.getCall(oldPlain), "hidden is not yet deleted");
+  broker.callPruneAt = 0;
+  broker.reserveCall(
+    `${device}.${randomUUID()}`,
+    identity.agentId,
+    "files.stat"
+  );
+  assert.equal(broker.getCall(oldPlain), null);
+  assert.ok(broker.getCall(oldJob), "a kept job's call row survives");
+  exec("UPDATE jobs SET status='failed' WHERE id=?", oldJob);
+
+  // Pages continue strictly older in (started_at, id) order.
+  const firstPage = broker.listCalls(identity.agentId, null, 2);
+  const nextPage = broker.listCalls(identity.agentId, null, 2, {
+    at: firstPage[1].started_at,
+    id: firstPage[1].id,
+  });
+  assert.equal(firstPage.length, 2);
+  assert.ok(nextPage.length > 0);
+  assert.ok(
+    nextPage.every(
+      (row) =>
+        row.started_at < firstPage[1].started_at ||
+        (row.started_at === firstPage[1].started_at && row.id < firstPage[1].id)
+    )
+  );
+  ctx.storage.sql.exec = exec;
+
+  // 6. Two overlapping final frames for one large running job settle it once:
+  //    the result spills to R2 once, survives, and both frames are acknowledged
+  //    only after it is durable.
+  db.prepare(
+    "UPDATE connections SET status='active', ended_reason=NULL, ended_at=NULL WHERE id=?"
+  ).run(grant);
+  const largeId = `${device}.${randomUUID()}`;
+  insertDispatchedTerminal(largeId, Date.now());
+  ctx.storage.sql.exec(
+    "UPDATE jobs SET operation='files.read', expires_at=? WHERE id=?",
+    Date.now() + 60_000,
+    largeId
+  );
+  // The first upload holds until both frames have arrived.
+  const puts = [];
+  let uploading;
+  const uploadStarted = new Promise((resolve) => {
+    uploading = resolve;
+  });
+  let finishUpload;
+  const uploadHeld = new Promise((resolve) => {
+    finishUpload = resolve;
+  });
+  const origPut = env.BULK.put.bind(env.BULK);
+  env.BULK.put = async (key, value) => {
+    puts.push(key);
+    uploading();
+    await uploadHeld;
+    await origPut(key, value);
+  };
+  const largeSocket = makeSocket();
+  sockets = [largeSocket];
+  const delivery = origExecute(
+    { id: largeId, operation: "files.read", args: { path: "/large" } },
+    { job: true }
+  );
+  const largeFrame = JSON.stringify({
+    id: largeId,
+    ok: true,
+    result: { content: "a".repeat(2_000_000) },
+  });
+  try {
+    const frames = Promise.all([
+      broker.webSocketMessage(largeSocket, largeFrame),
+      broker.webSocketMessage(largeSocket, largeFrame),
+    ]);
+    await uploadStarted;
+    assert.equal(
+      largeSocket.sent.filter((frame) => frame.type === "result.delivered")
+        .length,
+      0,
+      "nothing is acknowledged before the result is durable"
+    );
+    finishUpload();
+    await frames;
+    await delivery;
+  } finally {
+    env.BULK.put = origPut;
+  }
+  assert.equal(puts.length, 1, "one settlement writes the spilled result");
+  assert.equal(
+    largeSocket.sent.filter((frame) => frame.type === "result.delivered")
+      .length,
+    2,
+    "each frame is acknowledged"
+  );
+  for (const reader of [broker, new DeviceConnection(ctx, env)]) {
+    const settled = reader.getJob(largeId, identity.agentId);
+    assert.equal(settled.status, "completed");
+    assert.equal(settled.inR2, true);
+  }
+  const spilled = await env.BULK.get(`job-results/${largeId}`);
+  assert.ok(spilled, "the winning result stays in R2");
+  assert.equal(
+    JSON.parse(await spilled.text()).result.content.length,
+    2_000_000
+  );
+
   console.log(
-    "PASS: requestId whitespace refusal, per-socket pending isolation, >24h terminal reconciliation, revoked output stripping, and prune error backoff"
+    "PASS: requestId whitespace refusal, per-socket pending isolation, >24h terminal reconciliation, revoked output stripping, prune error backoff, and duplicate final frames"
   );
 });

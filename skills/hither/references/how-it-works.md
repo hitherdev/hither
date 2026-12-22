@@ -49,12 +49,13 @@ Building an agent or platform on Hither? Email hello@hither.dev.
 | Agent without an account | 5 machines at a time |
 | Claim link | 10 minutes |
 | Making a connection last | While it's active, or up to 12 hours after it expired |
-| A call before it becomes a job | 5 seconds, 15 for reading a file |
+| A call before it becomes a job | 5 seconds, 15 for file reads, searches, browser and desktop calls |
 | Queued work | Up to 12 hours (30 minutes by default). Results stay an hour; a queued command's stay 24 hours. |
 | Pushing an upload, or a ready download | 1 hour |
 | Download link | 5 minutes |
 | Queued transfer | Up to 12 hours from its start |
 | Transfer with no progress from the machine | 10 minutes, then a download fails and an upload waits to be delivered again |
 | Finished transfer | Readable for 1 hour |
+| Call history in `jobs` `history` and the dashboard's Activity | 30 days |
 | Wakeup events retained for polling or delivery | 24 hours or 1,000 events per agent, whichever comes first |
 | Wakeup webhook subscription | 15 minutes by default, up to 60 minutes (refresh before expiry; max 10 active per account agent) |

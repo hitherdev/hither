@@ -907,8 +907,88 @@ try {
     "err",
     "REST finished status preserves stderr"
   );
+  const mcpRead = JSON.parse(
+    (
+      await mcp.callTool({
+        name: "terminal",
+        arguments: {
+          action: "read",
+          sessionId: liveStreams.sessionId,
+          cursor: 0,
+        },
+      })
+    ).content[0].text
+  ).result;
+  assert.deepEqual(
+    [mcpRead.stdout, mcpRead.stderr, mcpRead.data, mcpRead.status],
+    ["out", "err", undefined, "completed"],
+    "MCP read returns each stream once"
+  );
   console.log(
     "PASS: live and finished terminal reads preserve separate stdout and stderr"
+  );
+  const late = JSON.parse(
+    (
+      await mcp.callTool({
+        name: "terminal",
+        arguments: {
+          action: "exec",
+          command: "sleep 1; printf late",
+          yieldMs: 0,
+        },
+      })
+    ).content[0].text
+  ).result;
+  const readStarted = performance.now();
+  const lateRead = JSON.parse(
+    (
+      await mcp.callTool({
+        name: "terminal",
+        arguments: { action: "read", sessionId: late.sessionId },
+      })
+    ).content[0].text
+  ).result;
+  assert.equal(lateRead.stdout, "late", "read waits for output by default");
+  assert.ok(
+    performance.now() - readStarted < 10_000,
+    "read returns once output arrives, not at the end of its wait"
+  );
+  const emptyWrite = await mcp.callTool({
+    name: "terminal",
+    arguments: { action: "write", sessionId: late.sessionId, input: "" },
+  });
+  assert.equal(emptyWrite.isError, true, "write needs input; read waits");
+  const wide = JSON.parse(
+    (
+      await mcp.callTool({
+        name: "terminal",
+        arguments: { action: "exec", command: "printf '%600000s' end" },
+      })
+    ).content[0].text
+  );
+  assert.equal(wide.result.more, true, "a long exec result reports more");
+  assert.match(wide.next, /"action":"read"/, "more says how to drain it");
+  let wideOutput = wide.result.stdout;
+  let widePage = wide.result;
+  while (widePage.more) {
+    widePage = JSON.parse(
+      (
+        await mcp.callTool({
+          name: "terminal",
+          arguments: {
+            action: "read",
+            sessionId: widePage.sessionId,
+            cursor: widePage.cursor,
+          },
+        })
+      ).content[0].text
+    ).result;
+    wideOutput += widePage.stdout;
+  }
+  assert.equal(wideOutput.length, 600_000);
+  assert.ok(wideOutput.endsWith("end"));
+  console.log(
+    "PASS: MCP read waits for output, write needs input, and long output drains with read"
   );
   const listener = createServer((socket) => socket.end());
   listener.listen(0, "127.0.0.1");
@@ -1328,6 +1408,60 @@ try {
       .toSorted((a, b) => a.localeCompare(b)),
     [join(globRoot, "src", "nested.py"), join(globRoot, "top.py")],
     "MCP list glob matches paths relative to the listed folder"
+  );
+  const folderPages = [];
+  let folderCursor;
+  do {
+    const reply = await mcp.callTool({
+      name: "files_read",
+      arguments: {
+        action: "read",
+        path: globRoot,
+        limit: 1,
+        ...(folderCursor ? { cursor: folderCursor } : {}),
+      },
+    });
+    assert.equal(reply.isError, undefined, "a folder read is not an error");
+    const page = JSON.parse(reply.content[0].text).result;
+    folderPages.push(page);
+    folderCursor = page.cursor;
+  } while (folderCursor);
+  assert.deepEqual(
+    folderPages.map((page) => [page.status, page.entries.length]),
+    [
+      ["partial", 1],
+      ["complete", 1],
+    ],
+    "MCP read pages through a folder with limit and cursor"
+  );
+  assert.deepEqual(
+    folderPages
+      .flatMap((page) => page.entries)
+      .map((entry) => [entry.path, entry.directory])
+      .toSorted(([a], [b]) => a.localeCompare(b)),
+    [
+      [join(globRoot, "src"), true],
+      [join(globRoot, "top.py"), false],
+    ]
+  );
+  const restFolder = await remote.invoke(device.deviceId, "files.read", {
+    path: join(globRoot, "src"),
+  });
+  assert.deepEqual(
+    [
+      restFolder.status,
+      restFolder.entries
+        .map((entry) => entry.path)
+        .toSorted((a, b) => a.localeCompare(b)),
+    ],
+    [
+      "complete",
+      [join(globRoot, "src", "nested.py"), join(globRoot, "src", "skip.ts")],
+    ],
+    "the helper lists a folder within the one files.read call"
+  );
+  console.log(
+    "PASS: reading a folder lists it in one helper call, paged by limit and cursor"
   );
   for (const [name, bytes, mimeType, kind] of [
     ["image.dat", Buffer.from("89504e470d0a1a0a", "hex"), "image/png", "image"],
@@ -2119,7 +2253,7 @@ async function directAnswerWaits(remote, deviceId, stateDirectory) {
   assert.ok(performance.now() - started >= 7500);
   await writeFile(gate, "test gate");
   const stat = await remote.invoke(deviceId, "files.stat", { path: slowPath });
-  assert.ok(stat.jobId, "other calls hand over to a job after 5 seconds");
+  assert.ok(stat.jobId, "files.stat hands over to a job after 5 seconds");
   await rm(gate);
   assert.equal(
     (await remote.waitJob(stat.jobId, { signal: AbortSignal.timeout(20_000) }))
@@ -2146,7 +2280,7 @@ async function directAnswerWaits(remote, deviceId, stateDirectory) {
   });
   assert.equal(approved.reply.result.content, "after local approval");
   console.log(
-    "PASS: files.read answers directly for up to 15 seconds, other calls become jobs after 5, and waiting_on_person returns at once"
+    "PASS: files.read answers directly for up to 15 seconds, files.stat becomes a job after 5, and waiting_on_person returns at once"
   );
   for (const root of [slowRoot, protectedRoot]) {
     await rm(root, { recursive: true, force: true });

@@ -106,7 +106,8 @@ class DirectoryWalk {
     ) {
       return "truncated";
     }
-    if (this.results >= Number(this.args.limit ?? 1000)) {
+    // A full final page has no continuation.
+    if (this.stack.length && this.results >= Number(this.args.limit ?? 1000)) {
       return "partial";
     }
     return null;
@@ -151,12 +152,14 @@ class DirectoryWalk {
       }
     }
     for (;;) {
-      if (this.limitStatus()) {
-        return false;
-      }
+      // Read first, so a directory that ends on a full page is finished. An
+      // entry past the limit isn't counted; the cursor starts with it.
       const item = await frame.directory.read();
       if (!item) {
         return true;
+      }
+      if (this.limitStatus()) {
+        return false;
       }
       frame.index++;
       this.visited++;

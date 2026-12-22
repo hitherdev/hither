@@ -1,4 +1,5 @@
-import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 
 import { ApiError } from "../../shared/api-error";
 import {
@@ -24,37 +25,72 @@ import { epochMs } from "../db/wire";
 
 export type { AccessPolicy } from "../../shared/protocol";
 
-export async function policyFor(
-  env: Env,
-  grantId: string
-): Promise<AccessPolicy> {
-  const { policy } = requirePolicy(
-    await loadPolicy(env, eq(connections.id, grantId))
-  );
-  return policy;
-}
-
 export async function activePolicy(env: Env, actor: Actor, deviceId: string) {
-  return requirePolicy(
-    await loadPolicy(
-      env,
-      and(activeConnection(actor), eq(connections.device_id, deviceId))!
-    )
-  );
+  return requirePolicy(await loadPolicy(env, actor, deviceId));
 }
 
-function requirePolicy(access: Awaited<ReturnType<typeof loadPolicy>>) {
+export function requirePolicy(access: ReturnType<typeof policyFromRows>) {
   if (access === null || access === "ambiguous") {
     throw new ApiError("permission_required", 403);
   }
   return access;
 }
 
-export async function implicitPolicy(env: Env, actor: Actor) {
-  return await loadPolicy(env, activeConnection(actor), 2);
+export async function loadPolicy(env: Env, actor: Actor, deviceId?: string) {
+  const checkedAt = Date.now();
+  return policyFromRows(
+    await policyQuery(env, actor.agentId, deviceId).orderBy(
+      asc(connectionFolders.folder_id)
+    ),
+    checkedAt
+  );
 }
 
-async function loadPolicy(env: Env, match: ReturnType<typeof eq>, limit = 1) {
+/** Limit machines before joining folders so one grant can have many rules. */
+export function policyQuery(
+  env: Env,
+  agentId: string | SQL,
+  deviceId?: string
+) {
+  return grantQuery(
+    env,
+    and(
+      activeConnection({ agentId }),
+      deviceId ? eq(connections.device_id, deviceId) : undefined
+    ),
+    deviceId ? 1 : 2
+  );
+}
+
+/**
+ * The machine's live grants among `grantIds`, in one query. A grant past its
+ * approval or sharing limit is left out, as if it had ended.
+ */
+export async function sessionGrants(
+  env: Env,
+  deviceId: string,
+  grantIds: string[]
+) {
+  const checkedAt = Date.now();
+  const rows = await grantQuery(
+    env,
+    and(
+      liveConnection(),
+      eq(connections.device_id, deviceId),
+      inArray(connections.id, grantIds)
+    ),
+    grantIds.length
+  );
+  return [...new Set(rows.map((row) => row.id))].flatMap((id) => {
+    const access = policyFromRows(
+      rows.filter((row) => row.id === id),
+      checkedAt
+    );
+    return access === null || access === "ambiguous" ? [] : [access];
+  });
+}
+
+function grantQuery(env: Env, match: SQL | undefined, limit: number) {
   const db = database(env);
   const selected = db
     .select({
@@ -73,23 +109,29 @@ async function loadPolicy(env: Env, match: ReturnType<typeof eq>, limit = 1) {
     .where(match)
     .limit(limit)
     .as("selected_connections");
-  const rows = await db
+  return db
     .select({
       id: selected.id,
       device_id: selected.device_id,
       expires_at: selected.expires_at,
       approved_at: selected.approved_at,
       permissions: selected.permissions,
+      // Columns sharing a name need distinct aliases in a subquery.
+      device_permissions: sql`${deviceAccounts.permissions}`
+        .mapWith(deviceAccounts.permissions)
+        .as("device_permissions"),
       approved: selected.approved,
       approved_folders: selected.approved_folders,
       mcp_servers: selected.mcp_servers,
       trust_revision: selected.trust_revision,
-      device_permissions: deviceAccounts.permissions,
       account_id: deviceAccounts.account_id,
       shareable: deviceAccounts.shareable_permissions,
       shareable_mcp: deviceAccounts.shareable_mcp,
       shareable_folders: deviceAccounts.shareable_folders,
-      sharing_revision: deviceAccounts.trust_revision,
+      sharing_revision: sql`${deviceAccounts.trust_revision}`
+        .mapWith(deviceAccounts.trust_revision)
+        .as("sharing_revision"),
+      folder_id: connectionFolders.folder_id,
       folder_path: deviceFolders.path,
       folder_mode: connectionFolders.mode,
     })
@@ -99,8 +141,13 @@ async function loadPolicy(env: Env, match: ReturnType<typeof eq>, limit = 1) {
       connectionFolders,
       eq(connectionFolders.connection_id, selected.id)
     )
-    .leftJoin(deviceFolders, eq(deviceFolders.id, connectionFolders.folder_id))
-    .orderBy(asc(deviceFolders.id));
+    .leftJoin(deviceFolders, eq(deviceFolders.id, connectionFolders.folder_id));
+}
+
+export function policyFromRows(
+  rows: Awaited<ReturnType<typeof policyQuery>>,
+  checkedAt: number
+) {
   const [row] = rows;
   if (!row?.id) {
     return null;
@@ -129,6 +176,7 @@ async function loadPolicy(env: Env, match: ReturnType<typeof eq>, limit = 1) {
     ...(bounds.trust ? { trust: bounds.trust } : {}),
   };
   return {
+    checkedAt,
     deviceId: row.device_id!,
     policy,
     grant: {
@@ -222,11 +270,31 @@ export interface Actor {
   agentId: string;
   /** The agent's self-declared client, folded into an analytics label. */
   client?: Client;
+  /**
+   * The stored MCP client metadata, read with the token so an unchanged
+   * identity needs no write. Absent when the caller didn't read it.
+   */
+  stored?: StoredIdentity;
+  /** Initial MCP routing only. Rechecks always read the current policy. */
+  initialPolicy?: {
+    deviceId?: string;
+    access: ReturnType<typeof policyFromRows>;
+  };
 }
 
-export function activeConnection(actor: Actor) {
+interface StoredIdentity {
+  clientName: string | null;
+  clientVersion: string | null;
+  /** Epoch ms. */
+  lastSeenAt: number | null;
+}
+
+export function activeConnection(actor: { agentId: string | SQL }) {
+  return and(eq(connections.agent_id, actor.agentId), liveConnection())!;
+}
+
+function liveConnection() {
   return and(
-    eq(connections.agent_id, actor.agentId),
     isNull(devices.removed_at),
     eq(connections.status, "active"),
     or(

@@ -228,7 +228,7 @@ export class TransferStore {
     transfer: NewTransfer,
     maxBytes: number,
     now = Date.now()
-  ): StagingCheck {
+  ): Pick<Transfer, "status" | "expires_at"> | "transfer_staging_full" {
     return this.db.transaction(() => {
       const staged = this.staged();
       if (
@@ -239,7 +239,7 @@ export class TransferStore {
       }
       const status = transfer.direction === "export" ? "queued" : "uploading";
       const createdAt = new Date(now);
-      this.db
+      return this.db
         .insert(transfers)
         .values({
           id: transfer.id,
@@ -261,8 +261,11 @@ export class TransferStore {
           ),
           created_at: createdAt,
         })
-        .run();
-      return "ok";
+        .returning({
+          status: transfers.status,
+          expires_at: transfers.expires_at,
+        })
+        .get();
     });
   }
 

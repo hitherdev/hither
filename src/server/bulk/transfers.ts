@@ -2,9 +2,13 @@ import { eq } from "drizzle-orm";
 
 import { ApiError } from "../../shared/api-error";
 import { callId, transferHandle } from "../../shared/handle";
-import type { Operation } from "../../shared/operations";
+import type {
+  OperationCall,
+  OperationInputs,
+} from "../../shared/operation-types";
 import type { AccessPolicy } from "../../shared/protocol";
-import { activePolicy, requireOperation } from "../agents/policy";
+import type { authorizeCall } from "../agents/authorization";
+import { requireOperation } from "../agents/policy";
 import type { Actor } from "../agents/policy";
 import { database } from "../db/client";
 import { toTransferWire } from "../db/contracts";
@@ -22,7 +26,12 @@ import {
   transferPolicy,
 } from "./status";
 import { onComputer } from "./store";
-import type { Transfer, TransferRead, TransferView } from "./store";
+import type {
+  Transfer,
+  TransferRead,
+  TransferStore,
+  TransferView,
+} from "./store";
 
 const mib = 1024 ** 2;
 const gib = 1024 ** 3;
@@ -41,7 +50,13 @@ export function partLength(size: number, number: number): number {
 /** The largest file, and the most staged bytes on one computer, per agent kind. */
 const stagingLimits = { account: 10 * gib, anonymous_oauth: gib } as const;
 
-async function stagingLimit(env: Env, agentId: string): Promise<number> {
+async function stagingLimit(
+  env: Env,
+  { agentId, kind }: Actor
+): Promise<number> {
+  if (kind) {
+    return stagingLimits[kind];
+  }
   const row = await database(env)
     .select({ kind: agents.kind })
     .from(agents)
@@ -100,25 +115,6 @@ export async function authorizeTransfer(
   await transferPolicy(env, transfer, loadedPolicy);
 }
 
-async function ownedTransfer(
-  env: Env,
-  actor: Actor,
-  deviceId: string,
-  id: string,
-  read: TransferRead
-): Promise<TransferView> {
-  const transfer = await transferFor(env, id, read);
-  if (
-    transferDevice(transfer) !== deviceId ||
-    transfer.agent_id !== actor.agentId
-  ) {
-    throw new ApiError("transfer_not_found", 404);
-  }
-  const { policy } = await activePolicy(env, actor, deviceId);
-  requireOperation(policy, transferOperation(transfer));
-  return transfer;
-}
-
 /**
  * The helper reports an export's size and type before sending parts. The
  * file must fit the agent's limit and this computer's staging.
@@ -129,7 +125,7 @@ export async function initializeExport(
   size: number,
   metadata: { filename: string; mimeType: string }
 ): Promise<number> {
-  const maxBytes = await stagingLimit(env, transfer.agent_id);
+  const maxBytes = await stagingLimit(env, { agentId: transfer.agent_id });
   if (!Number.isSafeInteger(size) || size < 0 || size > maxBytes) {
     await cleanupTransfer(env, transfer, "failed", "invalid_transfer_size");
     throw new ApiError("invalid_transfer_size", 400);
@@ -164,33 +160,37 @@ export async function initializeExport(
 }
 
 interface TransferStart {
-  actor: Actor;
   deviceId: string;
-  args: Record<string, unknown>;
+  policy: AccessPolicy;
+  grant: { id: string };
+  actor: Actor;
   origin: string;
   id: string;
 }
 
 /** Queues an export, then answers once it is ready or after 25 seconds. */
-async function startExport(env: Env, start: TransferStart) {
-  const { actor, deviceId, args, origin, id } = start;
-  const { policy, grant } = await activePolicy(env, actor, deviceId);
+async function startExport(
+  env: Env,
+  start: TransferStart,
+  args: OperationInputs["bulk.export"]
+) {
+  const { actor, deviceId, policy, grant, origin, id } = start;
   const created = await env.DEVICES.getByName(deviceId).createTransfer(
     {
       id,
       agentId: actor.agentId,
       grantId: grant.id,
       direction: "export",
-      path: String(args.path),
+      path: args.path,
       origin,
       capabilityHash: null,
       policyHash: await hash(JSON.stringify(policy)),
       size: null,
       uploadId: null,
     },
-    await stagingLimit(env, actor.agentId)
+    await stagingLimit(env, actor)
   );
-  if (created !== "ok") {
+  if (typeof created === "string") {
     throw new ApiError(
       created,
       created === "helper_upgrade_required" ? 409 : 429
@@ -205,7 +205,7 @@ async function startExport(env: Env, start: TransferStart) {
     throw new ApiError("transfer_not_found", 404);
   }
   return {
-    ...(await status(env, transfer, origin)),
+    ...(await describeTransfer(env, transfer, origin)),
     ...(args.destination === undefined
       ? {}
       : { destination: args.destination }),
@@ -216,17 +216,19 @@ async function startExport(env: Env, start: TransferStart) {
  * Stages an upload the agent pushes to R2, delivered to `path` once
  * complete. An online helper checks the destination first.
  */
-async function startUpload(env: Env, start: TransferStart) {
-  const { actor, deviceId, args, origin, id } = start;
-  const size = Number(args.size);
-  const path = String(args.path);
-  const maxBytes = await stagingLimit(env, actor.agentId);
+async function startUpload(
+  env: Env,
+  start: TransferStart,
+  args: OperationInputs["bulk.upload"]
+) {
+  const { actor, deviceId, policy, grant, origin, id } = start;
+  const { size, path } = args;
+  const maxBytes = await stagingLimit(env, actor);
   if (size > maxBytes) {
     throw new ApiError("invalid_transfer_size", 400, {
       next: `The largest upload is ${maxBytes / gib} GiB.`,
     });
   }
-  const { policy, grant } = await activePolicy(env, actor, deviceId);
   const broker = env.DEVICES.getByName(deviceId);
   const pathChecked = await preflightUpload(broker, policy, { path, size });
   const token = randomToken();
@@ -251,7 +253,7 @@ async function startUpload(env: Env, start: TransferStart) {
       await multipart.abort();
       throw error;
     });
-  if (created !== "ok") {
+  if (typeof created === "string") {
     await multipart.abort();
     throw new ApiError(
       created,
@@ -264,12 +266,11 @@ async function startUpload(env: Env, start: TransferStart) {
     { id, agent_id: actor.agentId },
     token
   );
-  const transfer = await transferFor(env, id);
   return {
     ...toTransferWire({
       transferId: id,
-      status: transfer.status,
-      expiresAt: transfer.expires_at,
+      status: created.status,
+      expiresAt: created.expires_at,
       size,
     }),
     partSize,
@@ -281,7 +282,12 @@ async function startUpload(env: Env, start: TransferStart) {
 }
 
 /** A transfer's state for the agent. A ready export gets a fresh download link. */
-async function status(env: Env, transfer: TransferView, origin: string) {
+export async function describeTransfer(
+  env: Env,
+  transfer: TransferView,
+  origin: string,
+  local?: { policy: AccessPolicy; store: TransferStore }
+) {
   const result = toTransferWire({
     transferId: transfer.id,
     status:
@@ -303,17 +309,24 @@ async function status(env: Env, transfer: TransferView, origin: string) {
   if (result.status !== "ready" || transfer.direction !== "export") {
     return result;
   }
-  await authorizeTransfer(env, transfer);
+  // A poll already checked the current grant. After waiting on an export
+  // we must load it again before releasing a download link.
+  await authorizeTransfer(env, transfer, local?.policy);
   const token = randomToken();
   const expiresAt = Math.min(
     transfer.expires_at.getTime(),
     Date.now() + linkLifetime
   );
-  await transferBroker(env, transfer.id).issueTransferLink(
-    transfer.id,
-    await hash(token),
-    expiresAt
-  );
+  const tokenHash = await hash(token);
+  if (local) {
+    local.store.issueLink(transfer.id, tokenHash, expiresAt);
+  } else {
+    await transferBroker(env, transfer.id).issueTransferLink(
+      transfer.id,
+      tokenHash,
+      expiresAt
+    );
+  }
   return {
     ...result,
     downloadUrl: `${await transferEndpoint(env, origin, transfer, token)}&action=download`,
@@ -325,7 +338,11 @@ async function status(env: Env, transfer: TransferView, origin: string) {
 
 /** The agent's view of a transfer after a change, with its queue place. */
 export async function transferStatus(env: Env, id: string, origin: string) {
-  return await status(env, await transferFor(env, id, "queue"), origin);
+  return await describeTransfer(
+    env,
+    await transferFor(env, id, "queue"),
+    origin
+  );
 }
 
 async function cancel(env: Env, transfer: TransferView) {
@@ -340,40 +357,82 @@ async function cancel(env: Env, transfer: TransferView) {
   });
 }
 
+/** Each transfer call uses the permissions checked for this request. */
 export async function executeBulk(
   env: Env,
   actor: Actor,
-  deviceId: string,
-  operation: Operation,
-  input: unknown,
+  { access, operation, telemetry }: Awaited<ReturnType<typeof authorizeCall>>,
   origin: string | undefined,
   requestId: string
 ) {
   if (!origin) {
     throw new ApiError("bulk_origin_required", 500);
   }
-  const args = input as Record<string, unknown>;
-  const start = {
-    actor,
-    deviceId,
-    args,
-    origin,
-    id: callId(deviceId, requestId),
-  };
-  if (operation === "bulk.export") {
-    return await startExport(env, start);
+  const id = callId(access.deviceId, requestId);
+  const broker = env.DEVICES.getByName(access.deviceId);
+  if (operation.operation === "bulk.status") {
+    const reply = await broker.pollTransfer(
+      id,
+      actor.agentId,
+      operation.args.transferId,
+      access.policy,
+      origin,
+      telemetry
+    );
+    if (reply.error !== undefined) {
+      throw new ApiError(reply.error, reply.status);
+    }
+    return reply.result;
   }
-  if (operation === "bulk.upload") {
-    return await startUpload(env, start);
+  if (
+    !(await broker.reserveCall(
+      id,
+      actor.agentId,
+      operation.operation,
+      telemetry
+    ))
+  ) {
+    throw new ApiError("duplicate_request_id", 409);
   }
-  const transfer = await ownedTransfer(
-    env,
-    actor,
-    deviceId,
-    String(args.transferId),
-    operation === "bulk.cancel" ? "row" : "progress"
-  );
-  return operation === "bulk.cancel"
-    ? await cancel(env, transfer)
-    : await status(env, transfer, origin);
+  let result;
+  try {
+    result = await changeTransfer(
+      env,
+      { actor, ...access, origin, id },
+      operation
+    );
+  } catch (error) {
+    await broker.finishCall(
+      id,
+      error instanceof ApiError ? error.message : "failed"
+    );
+    throw error;
+  }
+  await broker.finishCall(id, "completed");
+  return result;
+}
+
+async function changeTransfer(
+  env: Env,
+  start: TransferStart,
+  call: OperationCall
+) {
+  if (call.operation === "bulk.export") {
+    return await startExport(env, start, call.args);
+  }
+  if (call.operation === "bulk.upload") {
+    return await startUpload(env, start, call.args);
+  }
+  if (call.operation !== "bulk.cancel") {
+    throw new ApiError("unknown_operation", 400);
+  }
+  const transfer = await transferFor(env, call.args.transferId);
+  if (
+    transferDevice(transfer) !== start.deviceId ||
+    transfer.agent_id !== start.actor.agentId
+  ) {
+    throw new ApiError("transfer_not_found", 404);
+  }
+  requireOperation(start.policy, transferOperation(transfer));
+  return await cancel(env, transfer);
 }

@@ -2,7 +2,6 @@ import {
   and,
   desc,
   eq,
-  exists,
   gt,
   inArray,
   isNotNull,
@@ -14,7 +13,8 @@ import {
 
 import { ApiError } from "../../shared/api-error";
 import { noFolderRules } from "../../shared/permissions";
-import { listCalls } from "../calls";
+import { pageCalls } from "../calls";
+import type { CallCursor } from "../calls";
 import { database } from "../db/client";
 import {
   toConsoleDevice,
@@ -34,7 +34,13 @@ import {
 import type { WebhookEntry } from "../db/schema";
 import { body, json } from "../http";
 import { reconnectAgent, revokeAgent } from "./agents";
-import type { AgentWebhookHost, ConsoleAction, ConsoleData } from "./contracts";
+import { activityCursor, activityPageSize } from "./contracts";
+import type {
+  ActivityPage,
+  AgentWebhookHost,
+  ConsoleAction,
+  ConsoleData,
+} from "./contracts";
 import { startEnrollment, enrollmentStatus, deviceSettings } from "./devices";
 import {
   addFolder,
@@ -60,8 +66,6 @@ export async function consoleSnapshot(
     liveGrants,
     endedGrants,
     rules,
-    accountUsers,
-    activityDevices,
     enrollments,
   ] = await database(env).batch(snapshotQueries(env, accountId));
   const listed = [
@@ -77,20 +81,9 @@ export async function consoleSnapshot(
         owned: false,
       })),
   ];
-  const [activity, presence] = await Promise.all([
-    listCalls(
-      env,
-      activityDevices.map((d) => ({
-        device_id: d.device_id,
-        allowedAgents: d.owned ? null : accountUsers.map((u) => u.agent_id),
-      })),
-      null,
-      30
-    ),
-    Promise.all(
-      listed.map(async (d) => await env.DEVICES.getByName(d.id).presence())
-    ),
-  ]);
+  const presence = await Promise.all(
+    listed.map(async (d) => await env.DEVICES.getByName(d.id).presence())
+  );
   return {
     devices: listed.map(
       ({ sharing, sharing_mcp, sharing_folders: _folders, ...d }, i) => ({
@@ -124,9 +117,33 @@ export async function consoleSnapshot(
       }
     ),
     rules,
-    activity,
     enrollments: enrollments.map(toConsoleEnrollment),
   };
+}
+
+/**
+ * A page of history, newest first, across every computer the account
+ * manages or its agents used. On a computer the account doesn't manage,
+ * only its own agents' calls show. Loaded only where history is shown.
+ */
+export async function consoleActivity(
+  env: Env,
+  accountId: string,
+  before: CallCursor | null = null,
+  limit = activityPageSize
+): Promise<ActivityPage> {
+  const [accountUsers, activityDevices] = await database(env).batch(
+    activityQueries(env, accountId)
+  );
+  return await pageCalls(
+    env,
+    activityDevices.map((d) => ({
+      device_id: d.device_id,
+      allowedAgents: d.owned ? null : accountUsers.map((u) => u.agent_id),
+    })),
+    limit,
+    before
+  );
 }
 
 /** Groups an agent's live webhook subscriptions by host; expired ones drop out here. */
@@ -243,19 +260,7 @@ function snapshotQueries(env: Env, accountId: string) {
       Boolean
     ),
   };
-  const owner = db
-    .select({ device_id: deviceAccounts.device_id })
-    .from(deviceAccounts)
-    .where(
-      and(
-        eq(deviceAccounts.device_id, connections.device_id),
-        eq(deviceAccounts.account_id, accountId)
-      )
-    );
-  const connectionOwner = or(
-    eq(agentTable.account_id, accountId),
-    exists(owner)
-  );
+  const { connectionOwner } = accountConnections(db, accountId);
   const liveGrants = db
     .select(connectionFields)
     .from(connections)
@@ -288,21 +293,6 @@ function snapshotQueries(env: Env, accountId: string) {
       eq(deviceAccounts.device_id, connections.device_id)
     )
     .where(eq(deviceAccounts.account_id, accountId));
-  const accountUsers = db
-    .select({ agent_id: sql<string>`${agentTable.id}` })
-    .from(agentTable)
-    .where(eq(agentTable.account_id, accountId));
-  const activityDevices = db
-    .select({
-      device_id: sql<string>`${connections.device_id}`,
-      owned: sql<number>`${exists(owner)}`,
-    })
-    .from(connections)
-    .innerJoin(agentTable, eq(agentTable.id, connections.agent_id))
-    .where(and(isNotNull(connections.device_id), connectionOwner))
-    .groupBy(connections.device_id)
-    .orderBy(desc(max(connections.created_at)))
-    .limit(100);
   const enrollments = db
     .select({
       id: sql<string>`${deviceEnrollments.id}`,
@@ -327,10 +317,48 @@ function snapshotQueries(env: Env, accountId: string) {
     liveGrants,
     endedGrants,
     rules,
-    accountUsers,
-    activityDevices,
     enrollments,
   ] as const;
+}
+
+/** Start with the account's agents and machines so both connection indexes apply. */
+function accountConnections(
+  db: ReturnType<typeof database>,
+  accountId: string
+) {
+  const accountUsers = db
+    .select({ agent_id: sql<string>`${agentTable.id}` })
+    .from(agentTable)
+    .where(eq(agentTable.account_id, accountId));
+  const machines = db
+    .select({ device_id: deviceAccounts.device_id })
+    .from(deviceAccounts)
+    .where(eq(deviceAccounts.account_id, accountId));
+  const owned = inArray(connections.device_id, machines);
+  return {
+    accountUsers,
+    owned,
+    connectionOwner: or(inArray(connections.agent_id, accountUsers), owned),
+  };
+}
+
+function activityQueries(env: Env, accountId: string) {
+  const db = database(env);
+  const { accountUsers, owned, connectionOwner } = accountConnections(
+    db,
+    accountId
+  );
+  const activityDevices = db
+    .select({
+      device_id: sql<string>`${connections.device_id}`,
+      owned: sql<number>`${owned}`,
+    })
+    .from(connections)
+    .where(and(isNotNull(connections.device_id), connectionOwner))
+    .groupBy(connections.device_id)
+    .orderBy(desc(max(connections.created_at)))
+    .limit(100);
+  return [accountUsers, activityDevices] as const;
 }
 const actions = {
   enrollment: async (env, id, _input, origin) =>
@@ -362,6 +390,16 @@ export async function consoleRoute(
   accountId: string
 ) {
   if (request.method === "GET") {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/activity")) {
+      return json(
+        await consoleActivity(
+          env,
+          accountId,
+          activityCursor(url.searchParams.get("before"))
+        )
+      );
+    }
     return json(await consoleSnapshot(env, accountId));
   }
   if (request.method !== "POST") {

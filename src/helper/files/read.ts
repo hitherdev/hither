@@ -1,7 +1,10 @@
 import { constants } from "node:fs";
+import type { Stats } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { basename } from "node:path";
 
 import { mediaType } from "../../shared/media";
+import type { AccessPolicy } from "../../shared/protocol";
 import { pathOf } from "../state";
 import { open, observeFileAccess } from "./access";
 import {
@@ -15,6 +18,8 @@ import { decodeCursor, encodeCursor } from "./completeness";
 import type { Completeness } from "./completeness";
 import { officeText } from "./office";
 import { pdfText } from "./pdf-text";
+import { listDirectory } from "./query";
+import type { Entry } from "./walk";
 
 const outputLimit = 1_000_000;
 const scanLimit = 16_000_000;
@@ -38,8 +43,22 @@ function readCursor(args: Record<string, unknown>, size: number): ReadCursor {
   }
   return { position: Number(value.position), skip: Number(value.skip) };
 }
-export async function readPage(args: Record<string, unknown>): Promise<
+/** A folder reads as one page of its listing, with the same checks as `files.list`. */
+async function readFolder(
+  args: Record<string, unknown>,
+  policy: AccessPolicy | undefined
+) {
+  return await listDirectory(
+    { path: args.path, cursor: args.cursor, limit: args.limit },
+    policy
+  );
+}
+export async function readPage(
+  args: Record<string, unknown>,
+  policy?: AccessPolicy
+): Promise<
   Completeness & {
+    entries?: Entry[];
     content?: string;
     binary?: boolean;
     format?: OfficeFormat;
@@ -52,60 +71,84 @@ export async function readPage(args: Record<string, unknown>): Promise<
     totalPages?: number;
   }
 > {
-  const handle = await open(
-    pathOf(args.path),
-    constants.O_RDONLY | constants.O_NONBLOCK
-  );
-  try {
-    const info = await observeFileAccess(
-      pathOf(args.path),
-      async () => await handle.stat()
-    );
-    if (!info.isFile()) {
-      throw new Error("regular_file_required");
-    }
-    const { size } = info;
-    const sample = Buffer.alloc(Math.min(size, 4096));
-    const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
-    const prefix = sample.subarray(0, bytesRead);
-    if (args.encoding === "base64") {
-      return await readBase64(
-        handle,
-        size,
-        mediaType(prefix) ?? binaryMimeType(prefix, pathOf(args.path))
-      );
-    }
-    const format = officeFormat(pathOf(args.path));
-    if (format) {
-      return await readOffice(handle, size, format, args);
-    }
-    const mimeType = mediaType(prefix);
-    if (mimeType) {
-      return await readMedia(
-        handle,
-        size,
-        mimeType,
-        basename(pathOf(args.path))
-      );
-    }
-    if (isBinary(prefix)) {
-      return {
-        binary: true,
-        mimeType: binaryMimeType(prefix, pathOf(args.path)),
-        size,
-        status: "partial",
-        skipped: [{ path: pathOf(args.path), reason: "binary" }],
-        scannedBytes: bytesRead,
-        next: 'Read again with encoding: "base64" for the exact bytes (up to 1 MB), or use transfer action download.',
-      };
-    }
-    if (args.tail === true) {
-      return await tailPage(handle, size, args);
-    }
-    return await forwardPage(handle, size, args);
-  } finally {
-    await handle.close();
+  const opened = await openFile(pathOf(args.path));
+  if (!opened) {
+    return await readFolder(args, policy);
   }
+  try {
+    return await readContent(opened.handle, opened.info, args);
+  } finally {
+    await opened.handle.close();
+  }
+}
+/** Opens `path` for reading, or returns null for a folder. */
+async function openFile(
+  path: string
+): Promise<{ handle: FileHandle; info: Stats } | null> {
+  let handle: FileHandle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    // Some platforms refuse to open a folder at all.
+    if ((error as NodeJS.ErrnoException).code === "EISDIR") {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    const info = await observeFileAccess(path, async () => await handle.stat());
+    if (info.isDirectory()) {
+      await handle.close();
+      return null;
+    }
+    return { handle, info };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+async function readContent(
+  handle: FileHandle,
+  info: Stats,
+  args: Record<string, unknown>
+) {
+  if (!info.isFile()) {
+    throw new Error("regular_file_required");
+  }
+  const { size } = info;
+  const sample = Buffer.alloc(Math.min(size, 4096));
+  const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
+  const prefix = sample.subarray(0, bytesRead);
+  if (args.encoding === "base64") {
+    return await readBase64(
+      handle,
+      size,
+      mediaType(prefix) ?? binaryMimeType(prefix, pathOf(args.path))
+    );
+  }
+  const format = officeFormat(pathOf(args.path));
+  if (format) {
+    return await readOffice(handle, size, format, args);
+  }
+  const mimeType = mediaType(prefix);
+  if (mimeType) {
+    return await readMedia(handle, size, mimeType, basename(pathOf(args.path)));
+  }
+  if (isBinary(prefix)) {
+    return {
+      binary: true,
+      mimeType: binaryMimeType(prefix, pathOf(args.path)),
+      size,
+      status: "partial" as const,
+      skipped: [{ path: pathOf(args.path), reason: "binary" }],
+      scannedBytes: bytesRead,
+      next: 'Read again with encoding: "base64" for the exact bytes (up to 1 MB), or use transfer action download.',
+    };
+  }
+  if (args.tail === true) {
+    return await tailPage(handle, size, args);
+  }
+  return await forwardPage(handle, size, args);
 }
 function pageStatus(state: {
   expired: boolean;

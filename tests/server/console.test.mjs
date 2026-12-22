@@ -733,8 +733,154 @@ test("console", async () => {
   assert.equal(mine.agents.length, 2);
   assert.equal(theirs.agents.length, 0);
   assert.ok(!JSON.stringify(mine).includes(credential.token));
+  assert.equal(
+    "activity" in mine,
+    false,
+    "The snapshot asks no computer for history; Home and Activity load it"
+  );
+
+  // History: one row per call, paged so a burst of reads can't hide an
+  // earlier change, scoped like the snapshot on a shared computer.
+  const rival = randomUUID();
+  db.prepare(
+    "INSERT INTO agents(id,account_id,kind,name,created_at) VALUES(?,?,'account','Rival',0)"
+  ).run(rival, b);
+  db.prepare(
+    "INSERT INTO connections(id,agent_id,device_id,status,ended_reason,ended_at,created_at,requested_permissions,permissions) SELECT ?,?,device_id,'ended','revoked',?,0,requested_permissions,permissions FROM connections WHERE id=?"
+  ).run(randomUUID(), rival, Date.now(), grant.grantId);
+  const sharedLog = env.DEVICES.getByName(d1.id).ctx.storage.sql;
+  const seedCall = (id, agentId, operation, status, startedAt) =>
+    sharedLog.exec(
+      "INSERT INTO calls(id,agent_id,operation,kind,status,started_at,finished_at) VALUES(?,?,?,'direct',?,?,?)",
+      `${d1.id}.${id}`,
+      agentId,
+      operation,
+      status,
+      startedAt,
+      startedAt + 40
+    );
+  const base = Date.now() - 3_600_000;
+  seedCall(
+    "expired-write",
+    credential.agentId,
+    "files.write",
+    "completed",
+    base - 31 * 86_400_000
+  );
+  seedCall("the-write", credential.agentId, "files.write", "completed", base);
+  seedCall("rival-read", rival, "files.read", "completed", base + 1);
+  for (let i = 0; i < 40; i++) {
+    seedCall(
+      `read-${i}`,
+      credential.agentId,
+      "files.read",
+      "completed",
+      base + 1000 + i
+    );
+  }
+  async function history(owner) {
+    const entries = [];
+    let before = null;
+    let pages = 0;
+    do {
+      const query = before
+        ? `?before=${encodeURIComponent(`${before.at}:${before.id}`)}`
+        : "";
+      const response = await consoleRoute(
+        new Request(`${origin}/api/console/activity${query}`),
+        env,
+        owner
+      );
+      assert.equal(response.status, 200);
+      const page = await response.json();
+      assert.ok(page.entries.length <= 30, "Pages stay bounded");
+      entries.push(...page.entries);
+      before = page.next;
+      pages++;
+    } while (before && pages < 10);
+    return { entries, pages };
+  }
+  const ownerHistory = await history(a);
+  const onShared = ownerHistory.entries.filter((e) => e.device_id === d1.id);
+  assert.ok(ownerHistory.pages > 1, "A burst of reads spills onto older pages");
+  assert.equal(
+    new Set(ownerHistory.entries.map((e) => `${e.device_id}:${e.id}`)).size,
+    ownerHistory.entries.length,
+    "Paging repeats no call"
+  );
+  assert.deepEqual(
+    ownerHistory.entries.map((e) => Date.parse(e.started_at)),
+    ownerHistory.entries
+      .map((e) => Date.parse(e.started_at))
+      .toSorted((x, y) => y - x),
+    "History is newest first across computers"
+  );
+  assert.equal(
+    onShared.filter((e) => e.id.startsWith("read-")).length,
+    40,
+    "Every read stays its own record"
+  );
+  const theWrite = onShared.find((e) => e.id === "the-write");
+  assert.ok(theWrite, "The change behind the burst stays reachable");
+  assert.equal(theWrite.agent_id, credential.agentId);
+  assert.equal(theWrite.status, "completed");
+  assert.equal(
+    Date.parse(theWrite.finished_at) - Date.parse(theWrite.started_at),
+    40
+  );
+  assert.ok(
+    !onShared.some((e) => e.id === "expired-write"),
+    "Calls past retention stay hidden even before cleanup runs"
+  );
+  assert.ok(
+    onShared.some((e) => e.id === "rival-read" && e.agent_id === rival),
+    "The computer's owner sees another account's agent on it"
+  );
+  for (const entry of ownerHistory.entries) {
+    assert.deepEqual(
+      Object.keys(entry).filter(
+        (key) =>
+          ![
+            "id",
+            "jobId",
+            "device_id",
+            "agent_id",
+            "operation",
+            "status",
+            "started_at",
+            "finished_at",
+          ].includes(key)
+      ),
+      [],
+      "History carries no arguments, paths or output"
+    );
+  }
+  // A large account must still see only its own agents on a shared machine.
+  for (let i = 0; i < 100; i++) {
+    db.prepare(
+      "INSERT INTO agents(id,account_id,kind,name,created_at) VALUES(?,?,'account',?,1)"
+    ).run(randomUUID(), b, `Agent ${i}`);
+  }
+  const rivalHistory = await history(b);
+  assert.deepEqual(
+    rivalHistory.entries
+      .filter((e) => e.device_id === d1.id)
+      .map((e) => e.agent_id),
+    [rival],
+    "On a computer it doesn't manage, an account sees only its own agents"
+  );
+  await assert.rejects(
+    async () =>
+      await consoleRoute(
+        new Request(`${origin}/api/console/activity?before=nonsense`),
+        env,
+        a
+      ),
+    { message: "invalid_cursor", status: 400 },
+    "A malformed cursor is refused, not read as the first page"
+  );
   console.log(
-    "PASS: socket protocol gates dispatch independently of D1 metadata; live connections remain visible and editable alongside capped, ordered history; account isolation, enrollment, permissions, revocation and disconnecting a computer's agents"
+    "PASS: socket protocol gates dispatch independently of D1 metadata; live connections remain visible and editable alongside capped, ordered history; account isolation, enrollment, permissions, revocation and disconnecting a computer's agents; paged, private, shared-computer-scoped activity"
   );
   db.close();
 });

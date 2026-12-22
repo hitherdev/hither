@@ -742,6 +742,36 @@ try {
     (await computer.exec("printf console-connected")).stdout,
     "console-connected"
   );
+  for (const name of ["receipt.txt", "edited.txt"]) {
+    await computer.read(join(shared, name));
+  }
+  // History shows which agent did what on which computer and how it ended,
+  // never the paths, contents or command text behind it.
+  const history = await (await api("/api/console/activity")).json();
+  const onFirst = history.entries.filter((e) => e.device_id === first.id);
+  for (const operation of ["files.read", "files.write", "shell.exec"]) {
+    assert.ok(
+      onFirst.some((e) => e.operation === operation),
+      `history lists ${operation}`
+    );
+  }
+  assert.ok(
+    onFirst.some((e) => e.status === "folder_access_denied"),
+    "refused calls stay visible on their own"
+  );
+  const historyText = JSON.stringify(history);
+  for (const secret of [shared, "one real task", "console-connected"]) {
+    assert.ok(!historyText.includes(secret), "history carries no call data");
+  }
+  const activityPage = await (await api("/dashboard?pane=activity")).text();
+  // Hydration data also includes the folder settings. Inspect the rendered list.
+  const list = /<ol aria-label="Activity summary"[\s\S]*?<\/ol>/.exec(
+    activityPage
+  )?.[0];
+  assert.ok(list, "the summary renders on the Activity page");
+  assert.match(list, /Muse/, "rows name the agent");
+  assert.match(list, /×(?:<!-- -->)?2/, "adjacent successful reads fold");
+  assert.ok(!list.includes(shared), "the timeline shows no paths");
   const exported = await computer.exportFile(join(shared, "receipt.txt"));
   const ready = await computer.waitBulk(exported.transferId);
   await action("permissions", {

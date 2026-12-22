@@ -21,6 +21,8 @@ import type { Job, JobStore, StoredResult } from "./store";
 import { terminalResultRetentionMs } from "./timings";
 
 type Execute = (call: Invocation) => Promise<string>;
+/** A null reply means the socket has already stored the job result. */
+type ExecuteQueued = (call: Invocation) => Promise<string | null>;
 
 /** Media results up to this size spill to R2; anything larger isn't kept. */
 const maxSpilledResultBytes = 6_000_000;
@@ -49,7 +51,7 @@ export function queuedCallUndelivered(reply: Reply): boolean {
 export async function drainJobs(
   env: Env,
   store: JobStore,
-  execute: Execute
+  execute: ExecuteQueued
 ): Promise<boolean> {
   for (let job = store.nextQueued(); job; job = store.nextQueued()) {
     if (store.settleOverdue(job, Date.now())) {
@@ -75,7 +77,7 @@ async function dispatchJob(
   env: Env,
   store: JobStore,
   job: Job,
-  execute: Execute
+  execute: ExecuteQueued
 ): Promise<boolean> {
   try {
     return await deliverJob(env, store, job, execute);
@@ -101,7 +103,7 @@ async function deliverJob(
   env: Env,
   store: JobStore,
   job: Job,
-  execute: Execute
+  execute: ExecuteQueued
 ): Promise<boolean> {
   const actor: Actor = { agentId: job.agent_id };
   const authorized = await authorizeCall(env, actor, {
@@ -121,6 +123,9 @@ async function deliverJob(
     return true;
   }
   const reply = await executeQueuedCall(job, authorized, execute);
+  if (reply === null) {
+    return true;
+  }
   if (queuedCallUndelivered(reply)) {
     // These broker replies mean no delivery was attempted. An uncertain send is never retried.
     store.move(job.id, "running", "queued", {
@@ -133,24 +138,23 @@ async function deliverJob(
     // The command keeps running; its reply comes on a later socket.
     return true;
   }
-  await storeReply(env, store, job, reply);
+  await settleJob(env, store, job.id, reply);
   return true;
 }
 
 async function executeQueuedCall(
   job: Job,
   { operation, policy }: Awaited<ReturnType<typeof authorizeCall>>,
-  execute: Execute
-): Promise<Reply> {
-  return JSON.parse(
-    await execute({
-      id: job.id,
-      ...operation,
-      policy,
-      deadline: job.expires_at.getTime(),
-      queuedTerminal: operation.operation === "shell.exec",
-    })
-  ) as Reply;
+  execute: ExecuteQueued
+): Promise<Reply | null> {
+  const encoded = await execute({
+    id: job.id,
+    ...operation,
+    policy,
+    deadline: job.expires_at.getTime(),
+    queuedTerminal: operation.operation === "shell.exec",
+  });
+  return encoded === null ? null : (JSON.parse(encoded) as Reply);
 }
 
 /** A queued command whose connection ended reports that instead of its output. */
@@ -223,15 +227,47 @@ function finalStatus(job: Job, reply: Reply) {
   };
 }
 
-/** Stores a running job's final reply once. Later deliveries change nothing. */
-export async function storeReply(
+/** Settlements in progress, per broker store and job ID. */
+const settling = new WeakMap<JobStore, Map<string, Promise<boolean>>>();
+
+/**
+ * The one way a reply settles a running job. Overlapping replies share the
+ * first settlement, so a spilled result is written once and never deleted by
+ * a duplicate. True when the job settled.
+ */
+export async function settleJob(
   env: Env,
   store: JobStore,
-  job: Job,
+  id: string,
   reply: Reply
-): Promise<void> {
-  if (store.get(job.id)?.status !== "running") {
-    return;
+): Promise<boolean> {
+  let inFlight = settling.get(store);
+  if (!inFlight) {
+    inFlight = new Map();
+    settling.set(store, inFlight);
+  }
+  const current = inFlight.get(id);
+  if (current) {
+    return await current;
+  }
+  const work = settleOnce(env, store, id, reply);
+  inFlight.set(id, work);
+  try {
+    return await work;
+  } finally {
+    inFlight.delete(id);
+  }
+}
+
+async function settleOnce(
+  env: Env,
+  store: JobStore,
+  id: string,
+  reply: Reply
+): Promise<boolean> {
+  const job = store.get(id);
+  if (job?.status !== "running") {
+    return false;
   }
   const finalReply = await terminalConnectionReply(env, job, reply);
   const result = await encodeResult(env, job, finalReply);
@@ -239,23 +275,13 @@ export async function storeReply(
     ? (JSON.parse(result.reply) as Reply)
     : finalReply;
   const { status, error } = finalStatus(job, stored);
-  const moved = store.move(job.id, "running", status, { error }, { result });
+  const moved = store.move(id, "running", status, { error }, { result });
   if (!moved && result.inR2) {
-    await env.BULK.delete(resultKey(job.id));
+    // Something else settled the job meanwhile (a deadline, a revoked
+    // connection), never with a spilled result: this object is ours alone.
+    await env.BULK.delete(resultKey(id));
   }
-}
-
-/** The computer's broker admits only replies for its own running jobs. */
-export async function storeDeliveredReply(
-  env: Env,
-  store: JobStore,
-  id: string,
-  reply: Reply
-): Promise<void> {
-  const job = store.get(id);
-  if (job?.status === "running") {
-    await storeReply(env, store, job, reply);
-  }
+  return moved;
 }
 
 /** Fails a queued command whose connection ended. True when it did. */
@@ -336,7 +362,7 @@ async function reconcileJob(
   const result = reply.result as Resolution;
   const recovered = recoveredReply(result);
   if (recovered) {
-    await storeReply(env, store, job, { ...recovered, id: job.id });
+    await settleJob(env, store, job.id, { ...recovered, id: job.id });
   } else if (terminal) {
     // The receipt is written before work begins, so no record means it never
     // started only while the helper's 24-hour journal could still hold it.

@@ -27,35 +27,88 @@ export function resolveCall(
   return row?.id === id ? row : null;
 }
 
-export async function listCalls(
+/** Where a page of history continues: strictly older than this call. */
+export interface CallCursor {
+  /** started_at, epoch ms. */
+  at: number;
+  /** The broker's call ID. */
+  id: string;
+}
+
+interface DeviceCalls {
+  device_id: string;
+  allowedAgents?: string[] | null;
+}
+
+/** The newest calls across computers, each carrying the broker's ordering key. */
+async function newestCalls(
   env: Env,
-  devices: { device_id: string; allowedAgents?: string[] | null }[],
+  devices: DeviceCalls[],
   agentId: string | null,
-  limit: number
+  limit: number,
+  before: CallCursor | null = null
 ) {
   const groups = await Promise.all(
     devices.slice(0, 100).map(async ({ device_id, allowedAgents }) => {
       const rows = await env.DEVICES.getByName(device_id).listCalls(
         agentId,
-        allowedAgents ?? null
+        allowedAgents ?? null,
+        limit,
+        before
       );
       return rows.map((row) => ({ ...row, device_id }));
     })
   );
   return groups
     .flat()
-    .toSorted((a, b) => b.started_at - a.started_at)
-    .slice(0, limit)
-    .map((row) => ({
-      id: requestIdOf(row.id, row.device_id),
-      ...(row.kind === "job" ? { jobId: row.id } : {}),
-      device_id: row.device_id,
-      operation: row.operation,
-      status: row.status ?? "unknown",
-      started_at: new Date(row.started_at).toISOString(),
-      finished_at:
-        row.finished_at === null
-          ? null
-          : new Date(row.finished_at).toISOString(),
-    }));
+    .toSorted(
+      (a, b) =>
+        b.started_at - a.started_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+    )
+    .slice(0, limit);
+}
+
+function publicCall(row: CallRow & { device_id: string }) {
+  return {
+    id: requestIdOf(row.id, row.device_id),
+    ...(row.kind === "job" ? { jobId: row.id } : {}),
+    device_id: row.device_id,
+    operation: row.operation,
+    status: row.status ?? "unknown",
+    started_at: new Date(row.started_at).toISOString(),
+    finished_at:
+      row.finished_at === null ? null : new Date(row.finished_at).toISOString(),
+  };
+}
+
+export async function listCalls(
+  env: Env,
+  devices: DeviceCalls[],
+  agentId: string | null,
+  limit: number
+) {
+  return (await newestCalls(env, devices, agentId, limit)).map(publicCall);
+}
+
+/**
+ * One page of the dashboard's history: each call with the agent that made
+ * it, and where the next older page starts, or null at the end.
+ */
+export async function pageCalls(
+  env: Env,
+  devices: DeviceCalls[],
+  limit: number,
+  before: CallCursor | null
+) {
+  const rows = await newestCalls(env, devices, null, limit + 1, before);
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    entries: page.map((row) => ({
+      ...publicCall(row),
+      agent_id: row.agent_id,
+    })),
+    next:
+      rows.length > limit && last ? { at: last.started_at, id: last.id } : null,
+  };
 }

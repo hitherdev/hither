@@ -227,7 +227,7 @@ try {
   });
   const waiting = call("shell.read", { sessionId, waitMs: 2000 });
   await call("shell.write", { sessionId, input: "hello\n" });
-  assert.equal((await waiting).data, "answer:hello");
+  assert.equal((await waiting).stdout, "answer:hello");
   const running = await call("shell.start", { command: "sleep 60" });
   await call("shell.kill", { sessionId: running.sessionId });
   await until(
@@ -292,7 +292,7 @@ try {
       "cursor",
       "bytesDropped",
       "signal",
-      "truncated",
+      "more",
       "waitingForInput",
     ].toSorted(),
     "exec returns one canonical set of fields"
@@ -364,7 +364,7 @@ try {
     (result) => result.status !== "running",
     "exec session did not finish after input"
   );
-  assert.equal(written.stdout + execOutput.data, "finished");
+  assert.equal(written.stdout + execOutput.stdout, "finished");
   assert.deepEqual(
     [execOutput.status, execOutput.exitCode],
     ["completed", 0],
