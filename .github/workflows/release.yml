@@ -27,6 +27,7 @@ on:
       - native/**
       - packages/helper-tools/**
       - public/brand/AppIcon.icns
+      - public/brand/app-icon-256.png
       - scripts/build-helper.mjs
       - scripts/package-mac.mjs
       - scripts/stage-tools.mjs
@@ -80,8 +81,10 @@ jobs:
           targets: x86_64-apple-darwin
       - if: steps.ui.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
+        # Each cache is near 1 GB of the repository's 10 GB. Branches read main's.
         with:
           workspaces: native/ui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.ui.outputs.cache-hit != 'true'
         working-directory: native/ui
         run: |
@@ -131,6 +134,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/ui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.ui.outputs.cache-hit != 'true'
         name: Build the native UI
         shell: bash

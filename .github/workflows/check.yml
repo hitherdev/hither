@@ -79,6 +79,7 @@ jobs:
                 tested=true
                 macos=false
                 windows=false
+                ui=false
               fi
             fi
             if [ "$tested" != "true" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
