@@ -19,8 +19,6 @@ export type {
 } from "../../src/server/console/contracts";
 export type { ConsoleResult } from "../../src/server/console/console";
 const errors: Record<string, string> = {
-  connection_not_claimable:
-    "This connection cannot be saved. It must be locally approved, not stopped, and within 24 hours after access expires.",
   device_belongs_to_another_account:
     "This computer belongs to another account.",
   sign_in_required: "Sign in again to continue.",

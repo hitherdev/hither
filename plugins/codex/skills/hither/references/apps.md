@@ -2,9 +2,13 @@
 
 # Add Hither to your AI app
 
-For people adding Hither to an AI app, and coding agents that can run the setup themselves.
+For AI agents setting up Hither themselves, and people adding Hither to an AI app.
 
-Open [Connect your AI](https://hither.dev/connect-ai) for your app's one-click install action and a copyable MCP link. Add `https://hither.dev/mcp` as a remote MCP server over Streamable HTTP, and the app handles sign-in with OAuth. No token goes in the config. When the sign-in page opens, sign in to keep access, or choose **Continue without an account** for 24 hours per machine. Then ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
+In chat apps and editors, pick your app under **Connect an AI** on [the home page](https://hither.dev) (or open [all apps](https://hither.dev/connect-ai)) for one-click setup. Coding agents with shell or config access should add `https://hither.dev/mcp` themselves using the section for their app below, then ask the person to sign in (or choose **Continue without an account**). If an agent cannot install MCP itself, send the person to `https://hither.dev` instead of walking them through manual setup.
+
+Hither uses Streamable HTTP with OAuth discovery; no token goes in the config. After sign-in, ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
+
+Agents installing it themselves: check for an existing `hither` entry first, and merge into a config file instead of replacing it. Run the `add` or `set` command yourself. Commands that sign in (`login`, `auth`, and `add` in Codex and Hermes) wait for the person in a browser, so give them that step instead of blocking on it.
 
 | App | Kind | Add it with | Sign in with |
 | --- | --- | --- | --- |
@@ -14,6 +18,7 @@ Open [Connect your AI](https://hither.dev/connect-ai) for your app's one-click i
 | [Poke](#poke) | Chat | Prefilled integration | The app |
 | [Grok Bot](#grok-bot) | Chat | Setup message or custom connector settings | The app |
 | [Muse](#muse) | Chat | Setup message | The app, if offered |
+| [Instinct](#instinct) | Chat | Connector settings | The app |
 | [Grok](#grok) | Chat | Custom connector settings | The app |
 | [Claude Code](#claude-code) | Coding agent | `claude mcp add` or plugin | `/mcp` or `claude mcp login` |
 | [Codex](#codex) | Coding agent | `codex mcp add` or plugin | Started by `add`, or `codex mcp login` |
@@ -32,9 +37,9 @@ In a chat app:
 
 > Use Hither to connect my machine. Give me the approval link and wait until it is online before working on it.
 
-In a coding agent, which can run most of the setup itself:
+In a coding agent, which can run the setup itself:
 
-> Set up Hither for this agent using https://hither.dev/skill.md. Run the setup steps you can perform yourself. Ask me to sign in when needed and give me the connection approval link. Wait for my machine to be online before working on it.
+> Set up Hither for this agent using https://hither.dev/skill.md. Install the MCP server yourself, ask me to sign in when needed, and give me the approval link for my machine. Wait for it to be online before working on it.
 
 ## Claude
 
@@ -56,6 +61,10 @@ Open [Grok Bot setup](https://hither.dev/connect-ai?app=Grok%20Bot) to copy the 
 
 Open [Muse setup](https://hither.dev/connect-ai?app=Muse), then paste the copied message into Muse and follow the sign-in steps.
 
+## Instinct
+
+Open [Instinct setup](https://hither.dev/connect-ai?app=Instinct) to copy the MCP link and open Instinct. If your account has MCP connections under Settings, add `https://hither.dev/mcp` and choose OAuth.
+
 ## Grok
 
 Open [Grok Connectors](https://grok.com/connectors), choose **New Connector**, then **Custom**. Paste `https://hither.dev/mcp` and sign in. If your account lacks that control, use Claude or ChatGPT. [Source](https://docs.x.ai/grok/connectors/custom-mcp-tunneling).
@@ -74,7 +83,7 @@ Open `/mcp` (or run `claude mcp login hither` in an interactive terminal) and si
 codex mcp add hither --url https://hither.dev/mcp
 ```
 
-`codex mcp add` starts OAuth sign-in right away. Or install the plugin and sign in separately: `codex plugin marketplace add hitherdev/hither`, `codex plugin add hither@hither`, then `codex mcp login hither`. [Source](https://learn.chatgpt.com/docs/extend/mcp).
+`codex mcp add` starts OAuth sign-in right away. Or install the plugin: `codex plugin marketplace add hitherdev/hither`, `codex plugin add hither@hither`, then sign in (run `codex mcp login hither` if Codex doesn't prompt during install). [Source](https://learn.chatgpt.com/docs/extend/mcp).
 
 ## Gemini
 
@@ -149,7 +158,7 @@ On a remote host, paste the redirected URL back into Pi when sign-in asks. `--ex
 
 ## Cursor
 
-Open [Connect your AI](https://hither.dev/connect-ai?app=Cursor) for the one-click **Install in Cursor** button, or merge into `.cursor/mcp.json`, then connect from Cursor's MCP settings to sign in. [Source](https://prod.cursor.com/docs/mcp).
+Open [Connect your AI](https://hither.dev/connect-ai?app=Cursor) for the one-click **Install in Cursor** button, or merge into `~/.cursor/mcp.json` (`.cursor/mcp.json` covers one project only), then connect from Cursor's MCP settings to sign in. [Source](https://prod.cursor.com/docs/mcp).
 
 ```json
 { "mcpServers": { "hither": { "url": "https://hither.dev/mcp" } } }
@@ -157,7 +166,7 @@ Open [Connect your AI](https://hither.dev/connect-ai?app=Cursor) for the one-cli
 
 ## VS Code and Copilot {#vscode-copilot}
 
-Open [Connect your AI](https://hither.dev/connect-ai?app=VS%20Code) for the one-click **Install in VS Code** button, or merge into `.vscode/mcp.json`, start the server from VS Code's MCP controls, trust it and sign in. Turn on its tools in Copilot agent mode. [Source](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+Open [Connect your AI](https://hither.dev/connect-ai?app=VS%20Code) for the one-click **Install in VS Code** button, or merge into `.vscode/mcp.json` for one project, start the server from VS Code's MCP controls, trust it and sign in. Turn on its tools in Copilot agent mode. [Source](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
 
 ```json
 { "servers": { "hither": { "type": "http", "url": "https://hither.dev/mcp" } } }

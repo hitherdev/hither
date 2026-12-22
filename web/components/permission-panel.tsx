@@ -149,7 +149,7 @@ export function PermissionPanel({
       >
         <p className="text-muted-foreground text-[0.8125rem]">
           The agent uses Hither’s browser with your default sign-in copy, if you
-          have one. Copy sign-ins from the tray or with{" "}
+          have one. Copy sign-ins in the Hither window or with{" "}
           <code>hither browser</code>.
         </p>
       </PermissionRow>

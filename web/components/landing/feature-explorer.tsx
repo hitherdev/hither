@@ -552,7 +552,7 @@ const securityLayers = [
   {
     id: "revoke",
     title: "Encrypted & instant to cut off",
-    body: "Waiting tasks and file transfers stay encrypted. Remove any AI or machine from the menu bar or dashboard in one click.",
+    body: "Waiting tasks and file transfers expire automatically. Disconnect any agent from the Hither window or dashboard, or run hither revoke on the machine.",
   },
 ] as const;
 

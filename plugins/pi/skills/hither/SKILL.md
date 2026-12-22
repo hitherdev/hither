@@ -5,18 +5,23 @@ description: Run your tools on another machine through Hither, such as a laptop,
 
 # Hither
 
-Hither lets you work on another machine (laptop, desktop, CI runner or server). You call tools as usual and they run there, as that machine's user. Your client's own tools, such as `Bash`, still act where you run.
+Hither runs your tools on another machine (laptop, desktop, CI runner or server) as its user. Your client's own tools, such as `Bash`, still act locally.
 
 ## Privacy
 
-Hither can't see your prompts or conversation. It relays each call, so the service can read the call and its result in transit. Analytics track only which tool ran, never commands, file names, arguments or contents. Queued work and file transfers are stored encrypted and deleted once done. Because we don't log your work, describe what you were trying to do when you [report a bug or feedback](references/skill-feedback.md). [Full privacy details](references/security.md#privacy).
+Hither can't see your conversation, but its service can read the calls and results it relays. Analytics record the tool, outcome, duration and error code, never commands, paths, arguments or contents. Queued work and transfers expire on their own. Describe your task when you [report a bug](references/skill-feedback.md). [Privacy details](references/security.md#privacy).
 
 ## Connect a machine
 
-1. If you have no Hither tools, the person adds `https://hither.dev/mcp` to their app ([apps](references/apps.md)) and signs in, or chooses **Continue without an account**.
-2. Call `devices` with `{"action": "connect"}`. Give the person `setupUrl` to open on the machine you'll use. They run the command it shows and approve there. If they're on another device, `devices` `email` sends them the link.
-3. Check `devices` `status` with `connectionId`, or wait for the person to tell you it's connected. You're ready at `status: "active"` and `online: true`. `ended` gives an `endedReason`; the link expires after 10 minutes.
-4. With Terminal, run `uname -a` (`ver` on Windows) to confirm you're on the right machine.
+1. If you have no Hither tools:
+   - If you can change your own app's MCP servers, as a coding agent can, add `https://hither.dev/mcp` using [apps](references/apps.md). Ask the person to sign in or choose **Continue without an account**.
+   - Otherwise, including in a chat app's sandbox, send them to `https://hither.dev` to pick their app under **Connect an AI**, not to this file or manual steps.
+
+   Stop there until the tools load.
+
+2. If `devices` `list` lacks the machine, call `connect`. Give the person `setupUrl` to open and approve on that machine; `email` can send it if they say yes.
+3. Then check `devices` `status` with `connectionId`, or wait for them. You're ready at `status: "active"` and `online: true`. `ended` gives an `endedReason`; the link expires in 10 minutes.
+4. With Terminal, run `uname -a` (`ver` on Windows) to confirm the machine.
 
 Each machine needs its own approval.
 
@@ -24,7 +29,7 @@ Each machine needs its own approval.
 
 `connect` takes `permissions` from `read`, `write`, `terminal`, `browser`, `desktop` and `mcp`. The default is the first four. Ask for `terminal`; the person chooses sandboxed or full access on the machine. They can turn off anything you ask for, and Desktop and MCP servers get their own question on the machine.
 
-Without an account, or with `temporary: true`, a connection is temporary: it expires within 24 hours (`durationSeconds` for less), Terminal is sandboxed, and Desktop and MCP servers are unavailable. An account agent's connection lasts until someone removes it.
+Without an account, or with `temporary: true`, a connection is temporary: it expires within 24 hours (`durationSeconds` for less), Terminal is sandboxed (off on Windows), and Desktop and MCP servers are unavailable. An account agent's connection lasts until someone removes it.
 
 ## Work on the machine
 

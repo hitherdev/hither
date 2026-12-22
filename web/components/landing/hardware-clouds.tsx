@@ -70,8 +70,8 @@ const machines: {
   {
     shape: "laptop",
     num: "001",
-    title: "Your Mac",
-    desc: "Menu bar app with native approval prompts, folder rules, private browser sign-ins, and background desktop control.",
+    title: "Mac & Windows",
+    desc: "Desktop helper with native approval prompts, folder rules, private browser sign-ins, and desktop control.",
   },
   {
     shape: "server",
@@ -96,7 +96,7 @@ export function HardwareClouds({ theme }: { theme: LandingTheme }) {
     >
       <div className="landing-inner">
         <h2 className="landing-obsidian-head">
-          Your Mac, your Linux box, or a private devbox.{" "}
+          Your Mac, Windows PC, Linux box, or private devbox.{" "}
           <span className="landing-obsidian-muted">
             Runs as you, never root.
           </span>
