@@ -18,6 +18,7 @@ import {
 } from "../support/turnstile.mjs";
 import {
   testLandingArt,
+  testOAuthRedirectBrowser,
   testShellControlsBrowser,
   testSignInBrowser,
 } from "./sign-in-browser.mjs";
@@ -194,6 +195,15 @@ try {
     macInstaller(mac, "x64"),
     null,
     "a release without a disk image offers no download"
+  );
+  Object.assign(mac.targets["darwin-x64"], {
+    installer: "Hither-mac-x64.dmg",
+    version: "0.1.9",
+  });
+  assert.equal(
+    macInstaller(mac, "x64"),
+    "/downloads/0.1.9/Hither-mac-x64.dmg",
+    "a Mac the latest release skipped gets the last one built for it"
   );
   // Real timers: the page waits 2.5 s for another app to take focus.
   const opened = new EventTarget();
@@ -398,6 +408,7 @@ try {
     .join("; ");
   const { user } = await login.json();
   assert.ok(user.emailVerified);
+  await testOAuthRedirectBrowser({ origin, state, cookie });
 
   for (const headers of [
     { Origin: origin },
@@ -530,7 +541,7 @@ try {
   assert.equal(signedInOAuth.headers.get("Referrer-Policy"), "same-origin");
   assert.match(
     signedInOAuth.headers.get("Content-Security-Policy"),
-    /form-action 'self' https:\/\/claude\.ai;/
+    /form-action 'self';/
   );
   const oauthHTML = await signedInOAuth.text();
   assert.match(oauthHTML, /preview@example.test/);
@@ -587,7 +598,7 @@ try {
     )
   );
   assert.ok(policy.includes("frame-src https://challenges.cloudflare.com"));
-  assert.ok(policy.includes("form-action 'self' http://127.0.0.1:12345;"));
+  assert.ok(policy.includes("form-action 'self';"));
   assert.equal(publicPage.headers.get("Referrer-Policy"), "same-origin");
   assert.equal(publicPage.headers.get("Cache-Control"), "no-store");
   assert.match(
@@ -644,7 +655,7 @@ try {
       "cf-turnstile-response": turnstileProof(requestId),
     }),
   });
-  assert.equal(publicApproved.status, 303, await publicApproved.clone().text());
+  const publicReturn = await oauthReturn(publicApproved);
   const publicTokens = await fetch(`${origin}/api/auth/oauth2/token`, {
     method: "POST",
     body: new URLSearchParams({
@@ -653,9 +664,7 @@ try {
       redirect_uri: "http://127.0.0.1:12345/callback",
       resource: `${origin}/mcp`,
       code_verifier: publicVerifier,
-      code: new URL(publicApproved.headers.get("Location")).searchParams.get(
-        "code"
-      ),
+      code: new URL(publicReturn).searchParams.get("code"),
     }),
   });
   assert.equal(publicTokens.status, 200);
@@ -712,10 +721,9 @@ try {
     headers: { Origin: origin, Cookie: `${cookie}; ${oauthCookie}` },
     body: new URLSearchParams({ request_id: oauthRequest, decision: "allow" }),
   });
-  assert.equal(oauthApproved.status, 303, await oauthApproved.clone().text());
-  const oauthCode = new URL(
-    oauthApproved.headers.get("Location")
-  ).searchParams.get("code");
+  const oauthCode = new URL(await oauthReturn(oauthApproved)).searchParams.get(
+    "code"
+  );
   const oauthExchanged = await fetch(`${origin}/api/auth/oauth2/token`, {
     method: "POST",
     body: new URLSearchParams({
@@ -921,6 +929,24 @@ try {
     await once(server, "exit");
   }
   await rm(state, { recursive: true, force: true });
+}
+
+async function oauthReturn(response) {
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.equal(response.headers.get("Location"), null);
+  const html = await response.text();
+  const nonce = /<script nonce="([a-f0-9]+)"/.exec(html)[1];
+  const policy = response.headers.get("Content-Security-Policy");
+  assert.ok(policy.includes(`script-src 'nonce-${nonce}';`));
+  assert.ok(policy.includes("form-action 'self';"));
+  assert.match(
+    html,
+    /window.location.replace\(document.getElementById\("oauth-return"\).href\)/
+  );
+  return /<a id="oauth-return"[^>]*href="([^"]+)"/
+    .exec(html)[1]
+    .replaceAll("&amp;", "&");
 }
 
 /** Removed guides redirect to the page that absorbed them. */

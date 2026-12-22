@@ -7,6 +7,17 @@ use rune::{col, el, oklch, row, text, Cx, El, ScrollSpec, Tx};
 pub(super) struct Home {
     pub(super) view: View,
     page: Page,
+    /// Actions pressed here that the helper has not answered yet.
+    busy: Vec<Busy>,
+    /// The removal the person is asked to confirm.
+    confirming: Option<String>,
+    /// How the last action went.
+    notice: Option<String>,
+}
+struct Busy {
+    id: String,
+    /// Where a pressed switch was moved to.
+    to: Option<bool>,
 }
 #[derive(Default, Clone, PartialEq)]
 enum Page {
@@ -15,7 +26,8 @@ enum Page {
     Setup,
     Settings,
     Tools,
-    Activity,
+    Attention,
+    Commands,
     Browser,
     Access(String),
 }
@@ -27,13 +39,53 @@ impl Home {
             Page::Browser => view.browser.is_none(),
             Page::Tools => view.mcp.is_empty(),
             Page::Setup => !view.agents_failed && !view.agents.is_empty(),
-            Page::Activity => view.attention.is_empty() && view.commands.is_empty(),
+            Page::Attention => view.attention.is_empty(),
             _ => false,
         };
         if gone {
             self.page = Page::Overview;
         }
         self.view = view;
+    }
+
+    /// Asks the helper to act, and shows the action as working until it answers.
+    fn act(&mut self, id: &str, to: Option<bool>) {
+        if self.working(id) {
+            return;
+        }
+        self.busy.push(Busy {
+            id: id.to_owned(),
+            to,
+        });
+        self.confirming = None;
+        self.notice = None;
+        intent("action", Some(id));
+    }
+
+    pub(super) fn done(&mut self, id: &str, notice: Option<String>) {
+        self.busy.retain(|b| b.id != id);
+        if notice.is_some() {
+            self.notice = notice;
+        }
+    }
+
+    fn go(&mut self, page: Page) {
+        self.page = page;
+        self.confirming = None;
+        self.notice = None;
+    }
+
+    fn working(&self, id: &str) -> bool {
+        self.busy.iter().any(|b| b.id == id)
+    }
+}
+
+fn working_label(id: &str) -> &'static str {
+    match id.split(':').next().unwrap_or_default() {
+        "update-check" => "Checking…",
+        "update-restart" => "Restarting…",
+        "remove" => "Removing…",
+        _ => "Working…",
     }
 }
 pub(super) fn button<S: 'static>(
@@ -100,9 +152,10 @@ fn section(key: &str, title: &str, content: El, t: Theme) -> El {
         .child(content)
 }
 
-fn action(a: &Action, t: Theme) -> El {
+fn action(s: &Home, a: &Action, t: Theme) -> El {
     let id = a.id.clone();
     let label = match id.as_str() {
+        _ if s.working(&id) => working_label(&id),
         "browser:open" => "Open browser",
         _ => a.label.as_str(),
     };
@@ -114,12 +167,19 @@ fn action(a: &Action, t: Theme) -> El {
             "browser:takeover" | "browser:return" | "setup" | "reconnect"
         ),
         t,
-        move |_: &mut Home, _: &mut Tx| intent("action", Some(&id)),
+        move |s: &mut Home, _: &mut Tx| s.act(&id, None),
     )
 }
 
-fn switch(a: &Action, label: &str, on: bool, t: Theme) -> El {
+fn switch(s: &Home, a: &Action, label: &str, on: bool, t: Theme) -> El {
     let id = a.id.clone();
+    // Move at once; the helper's answer confirms it or moves it back.
+    let on = s
+        .busy
+        .iter()
+        .find(|b| b.id == id)
+        .and_then(|b| b.to)
+        .unwrap_or(on);
     el().key(id.clone())
         .role("switch")
         .checked(on)
@@ -129,7 +189,7 @@ fn switch(a: &Action, label: &str, on: bool, t: Theme) -> El {
         .shrink_by(0.0)
         .radius(11.0)
         .fill(if on { t.indicator } else { t.control_track })
-        .on_press(move |_: &mut Home, _: &mut Tx| intent("action", Some(&id)))
+        .on_press(move |s: &mut Home, _: &mut Tx| s.act(&id, Some(!on)))
         .child(
             el().size(17.0, 17.0)
                 .absolute(if on { 17.0 } else { 2.0 }, 2.0)
@@ -143,14 +203,19 @@ fn rule(t: Theme) -> El {
     el().h(1.0).shrink_by(0.0).fill(t.separator)
 }
 
-fn action_list<'a>(actions: impl IntoIterator<Item = &'a Action>, t: Theme) -> El {
+fn action_list<'a>(s: &Home, actions: impl IntoIterator<Item = &'a Action>, t: Theme) -> El {
     let mut list = col().key("actions").shrink_by(0.0);
     for (i, a) in actions.into_iter().enumerate() {
         if i > 0 {
             list = list.child(rule(t));
         }
         let id = a.id.clone();
-        let remove = id.starts_with("remove:") || id == "browser:remove";
+        if s.confirming.as_deref() == Some(&id) {
+            list = list.child(confirm_removal(s, id, t));
+            continue;
+        }
+        let asks = id.starts_with("remove:");
+        let remove = asks || id == "browser:remove";
         let mut line = with_icon(
             t,
             row()
@@ -180,9 +245,15 @@ fn action_list<'a>(actions: impl IntoIterator<Item = &'a Action>, t: Theme) -> E
                 .shrink(),
         );
         if let Some(checked) = a.checked {
-            line = line.child(switch(a, &a.label, checked, t));
+            line = line.child(switch(s, a, &a.label, checked, t));
         } else {
-            if !remove {
+            if s.working(&id) {
+                line = line.child(
+                    text(working_label(&id))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                );
+            } else if !remove {
                 line = line.child(text("›").color(t.text_secondary));
             }
             line = line
@@ -191,11 +262,67 @@ fn action_list<'a>(actions: impl IntoIterator<Item = &'a Action>, t: Theme) -> E
                 .focusable(true)
                 .hover(t.control_off)
                 .press(t.press)
-                .on_press(move |_: &mut Home, _: &mut Tx| intent("action", Some(&id)));
+                .on_press(move |s: &mut Home, _: &mut Tx| {
+                    if asks && !s.working(&id) {
+                        s.confirming = Some(id.clone());
+                        s.notice = None;
+                    } else {
+                        s.act(&id, None);
+                    }
+                });
         }
         list = list.child(line);
     }
     list
+}
+
+fn confirm_removal(s: &Home, id: String, t: Theme) -> El {
+    let grant = id.trim_start_matches("remove:");
+    let name = s
+        .view
+        .agents
+        .iter()
+        .find(|a| a.id == grant)
+        .map_or("this app", |a| a.title.as_str());
+    let question = format!("Remove {name}? It loses access to this machine now.");
+    col()
+        .key(format!("confirm-{id}"))
+        .shrink_by(0.0)
+        .px(5.0)
+        .py(12.0)
+        .gap(10.0)
+        .child(
+            text(question)
+                .font(type_::BODY)
+                .color(t.text)
+                .wrap_anywhere()
+                .w_full(),
+        )
+        .child(
+            row()
+                .gap(7.0)
+                .child(button(
+                    "keep",
+                    "Keep",
+                    false,
+                    t,
+                    |s: &mut Home, _: &mut Tx| s.confirming = None,
+                ))
+                .child(
+                    button(
+                        "remove",
+                        "Remove",
+                        true,
+                        Theme {
+                            bg: oklch(1.0, 0.0, 0.0),
+                            ..t
+                        },
+                        move |s: &mut Home, _: &mut Tx| s.act(&id, None),
+                    )
+                    .fill(oklch(0.56, 0.21, 29.0))
+                    .hover(oklch(0.50, 0.20, 29.0)),
+                ),
+        )
 }
 
 fn label(item: &Item, t: Theme) -> El {
@@ -218,12 +345,21 @@ fn label(item: &Item, t: Theme) -> El {
     label
 }
 
-fn notices(v: &View, t: Theme) -> El {
-    let mut page = scroll("activity");
-    for item in v.attention.iter().chain(&v.commands) {
+fn items(s: &Home, title: &str, empty: &str, items: &[Item], t: Theme) -> El {
+    let mut page = scroll("items")
+        .pt(22.0)
+        .child(text(title.to_owned()).font(heading(22.0)).color(t.text));
+    if items.is_empty() {
+        page = page.child(
+            text(empty.to_owned())
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    for item in items {
         let mut actions = row().flex_wrap().gap(7.0);
         for a in &item.actions {
-            actions = actions.child(action(a, t));
+            actions = actions.child(action(s, a, t));
         }
         page = page
             .child(
@@ -239,7 +375,8 @@ fn notices(v: &View, t: Theme) -> El {
     page
 }
 
-fn setup(v: &View, t: Theme) -> El {
+fn setup(s: &Home, t: Theme) -> El {
+    let v = &s.view;
     let mut page = scroll("setup").pt(24.0);
     if v.agents_failed {
         return page
@@ -249,7 +386,7 @@ fn setup(v: &View, t: Theme) -> El {
                 "Try again",
                 false,
                 t,
-                |_: &mut Home, _: &mut Tx| intent("action", Some("refresh")),
+                |s: &mut Home, _: &mut Tx| s.act("refresh", None),
             ));
     }
     if v.checking_agents || !v.online {
@@ -265,7 +402,7 @@ fn setup(v: &View, t: Theme) -> El {
         .iter()
         .filter(|a| matches!(a.id.as_str(), "setup" | "connect"))
     {
-        actions = actions.child(action(a, t));
+        actions = actions.child(action(s, a, t));
     }
     page = page
         .child(text("Connect an AI app").font(heading(22.0)).color(t.text))
@@ -286,10 +423,10 @@ fn quick(a: &Action) -> bool {
         "browser:open" | "browser:takeover" | "browser:return"
     )
 }
-fn browser(item: &Item, desktop_active: bool, t: Theme) -> El {
+fn browser(s: &Home, item: &Item, desktop_active: bool, t: Theme) -> El {
     let mut controls = row().key("controls").gap(7.0).flex_wrap();
     for a in item.actions.iter().filter(|a| quick(a)) {
-        controls = controls.child(action(a, t));
+        controls = controls.child(action(s, a, t));
     }
     let mut page = scroll("browser")
         .pt(22.0)
@@ -322,6 +459,7 @@ fn browser(item: &Item, desktop_active: bool, t: Theme) -> El {
                     .w_full(),
             )
             .child(action_list(
+                s,
                 item.actions
                     .iter()
                     .filter(|a| !quick(a) && !a.id.starts_with("browser:copy:")),
@@ -338,14 +476,15 @@ fn browser(item: &Item, desktop_active: bool, t: Theme) -> El {
         page = page.child(section(
             "profiles",
             "Copy sign-ins, history and bookmarks from",
-            action_list(copies, t),
+            action_list(s, copies, t),
             t,
         ));
     }
     page
 }
 
-fn servers(v: &View, t: Theme) -> El {
+fn servers(s: &Home, t: Theme) -> El {
+    let v = &s.view;
     let mut page = scroll("tools")
         .pt(22.0)
         .child(text("Tools").font(heading(22.0)).color(t.text))
@@ -383,9 +522,9 @@ fn servers(v: &View, t: Theme) -> El {
             let mut actions = row().flex_wrap().gap(7.0);
             for a in &item.actions {
                 if diagnostic || a.id.starts_with("mcp:forget:") {
-                    actions = actions.child(action(a, t));
+                    actions = actions.child(action(s, a, t));
                 } else {
-                    line = line.child(switch(a, &item.title, a.id.starts_with("mcp:off:"), t));
+                    line = line.child(switch(s, a, &item.title, a.id.starts_with("mcp:off:"), t));
                 }
             }
             list = list.child(line).child(actions);
@@ -431,7 +570,7 @@ fn nav_entry(page: Page, active: &Page, name: &str, icon: &str, note: &str, t: T
         .shrink_by(0.0)
         .hover(t.control_off)
         .press(t.press)
-        .on_press(move |s: &mut Home, _: &mut Tx| s.page = page.clone());
+        .on_press(move |s: &mut Home, _: &mut Tx| s.go(page.clone()));
     if selected {
         line = line.fill(t.indicator.alpha(0.2));
     }
@@ -448,15 +587,11 @@ fn nav(v: &View, active: &Page, t: Theme) -> El {
             .pb(5.0)
     };
     let mut side = scroll("nav").px(10.0).gap(3.0);
-    if !v.attention.is_empty() || !v.commands.is_empty() {
+    if !v.attention.is_empty() {
         side = side.child(nav_entry(
-            Page::Activity,
+            Page::Attention,
             active,
-            if v.attention.is_empty() {
-                "Running commands"
-            } else {
-                "Needs attention"
-            },
+            "Needs attention",
             "ui-inbox",
             "",
             t,
@@ -500,7 +635,7 @@ fn nav(v: &View, active: &Page, t: Theme) -> El {
                         .radius(8.0)
                         .px(10.0)
                         .py(9.0)
-                        .on_press(|_: &mut Home, _: &mut Tx| intent("action", Some("setup")))
+                        .on_press(|s: &mut Home, _: &mut Tx| s.act("setup", None))
                         .center_y()
                         .gap(9.0),
                     "ui-plus",
@@ -516,6 +651,18 @@ fn nav(v: &View, active: &Page, t: Theme) -> El {
         }
     }
     side = side.child(group("This machine"));
+    // Always listed, so a command starting or ending moves nothing else.
+    side = side.child(nav_entry(
+        Page::Commands,
+        active,
+        "Commands",
+        "ui-terminal",
+        &match v.commands.len() {
+            0 => "None running".to_owned(),
+            n => format!("{n} running"),
+        },
+        t,
+    ));
     if let Some(item) = &v.browser {
         side = side.child(nav_entry(
             Page::Browser,
@@ -552,7 +699,8 @@ fn nav(v: &View, active: &Page, t: Theme) -> El {
     ))
 }
 
-fn details(v: &View, page: &Page, t: Theme) -> El {
+fn details(s: &Home, page: &Page, t: Theme) -> El {
+    let v = &s.view;
     match page {
         Page::Settings => scroll("preferences")
             .pt(22.0)
@@ -560,7 +708,7 @@ fn details(v: &View, page: &Page, t: Theme) -> El {
             .child(section(
                 "settings-list",
                 &format!("Machine · {}", v.machine),
-                action_list(&v.settings, t),
+                action_list(s, &v.settings, t),
                 t,
             ))
             .child(row().child(button(
@@ -570,15 +718,16 @@ fn details(v: &View, page: &Page, t: Theme) -> El {
                 t,
                 |_: &mut Home, _: &mut Tx| intent("quit", None),
             ))),
-        Page::Activity => notices(v, t),
-        Page::Tools => servers(v, t),
+        Page::Attention => items(s, "Needs attention", "", &v.attention, t),
+        Page::Commands => items(s, "Commands", "Nothing is running.", &v.commands, t),
+        Page::Tools => servers(s, t),
         Page::Browser => v.browser.as_ref().map_or_else(
-            || setup(v, t),
-            |item| browser(item, v.controller.is_some(), t),
+            || setup(s, t),
+            |item| browser(s, item, v.controller.is_some(), t),
         ),
         Page::Access(id) => {
             let Some(item) = v.agents.iter().find(|a| &a.id == id) else {
-                return setup(v, t);
+                return setup(s, t);
             };
             let mut page = scroll(&format!("access-{id}")).pt(22.0).child(
                 with_icon(t, row().center_y().gap(10.0), &item.icon, &[], 29.0).child(
@@ -602,7 +751,7 @@ fn details(v: &View, page: &Page, t: Theme) -> El {
             page = page.child(section(
                 "permission-list",
                 "Access on this machine",
-                action_list(&item.actions, t),
+                action_list(s, &item.actions, t),
                 t,
             ));
             if item
@@ -644,7 +793,7 @@ fn details(v: &View, page: &Page, t: Theme) -> El {
             }
             page
         }
-        Page::Setup | Page::Overview => setup(v, t),
+        Page::Setup | Page::Overview => setup(s, t),
     }
 }
 
@@ -653,12 +802,12 @@ pub(super) fn view(s: &Home, cx: &mut Cx<Home>) -> El {
     let v = &s.view;
     let wide = cx.window_size().0 >= 680.0;
     let mut active = s.page.clone();
-    if wide && active == Page::Overview && !v.agents_failed {
-        if !v.attention.is_empty() || !v.commands.is_empty() {
-            active = Page::Activity;
-        } else if let Some(first) = v.agents.first() {
-            active = Page::Access(first.id.clone());
-        }
+    if wide
+        && active == Page::Overview
+        && !v.agents_failed
+        && let Some(first) = v.agents.first()
+    {
+        active = Page::Access(first.id.clone());
     }
     if wide && active == Page::Overview {
         active = Page::Setup;
@@ -682,7 +831,7 @@ pub(super) fn view(s: &Home, cx: &mut Cx<Home>) -> El {
             "‹  Back",
             false,
             t,
-            |s: &mut Home, _: &mut Tx| s.page = Page::Overview,
+            |s: &mut Home, _: &mut Tx| s.go(Page::Overview),
         ));
     }
     header = with_icon(t, header, "hither", &[], 37.0)
@@ -762,14 +911,13 @@ pub(super) fn view(s: &Home, cx: &mut Cx<Home>) -> El {
                 .child(control),
         );
     }
-    if !wide {
-        return root.child(if active == Page::Overview {
+    let body = if !wide {
+        if active == Page::Overview {
             nav(v, &active, t)
         } else {
-            details(v, &active, t)
-        });
-    }
-    root.child(
+            details(s, &active, t)
+        }
+    } else {
         row()
             .key("split")
             .grow(1.0)
@@ -782,6 +930,37 @@ pub(super) fn view(s: &Home, cx: &mut Cx<Home>) -> El {
                     .child(nav(v, &active, t)),
             )
             .child(el().w(1.0).fill(t.separator))
-            .child(details(v, &active, t).min_w(0.0).shrink().fill(t.card)),
-    )
+            .child(details(s, &active, t).min_w(0.0).shrink().fill(t.card))
+    };
+    root = root.child(body);
+    // Below the page, so an answer moves nothing the person is reading.
+    if let Some(notice) = &s.notice {
+        root = root.child(
+            row()
+                .key("notice")
+                .role("status")
+                .shrink_by(0.0)
+                .px(20.0)
+                .py(9.0)
+                .gap(10.0)
+                .center_y()
+                .fill(t.indicator.alpha(0.14))
+                .child(
+                    text(notice.clone())
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .wrap_anywhere()
+                        .grow(1.0)
+                        .shrink(),
+                )
+                .child(button(
+                    "dismiss",
+                    "OK",
+                    false,
+                    t,
+                    |s: &mut Home, _: &mut Tx| s.notice = None,
+                )),
+        );
+    }
+    root
 }

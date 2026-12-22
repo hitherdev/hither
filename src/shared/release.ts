@@ -23,6 +23,8 @@ const artifact = z.object({
   size: z.number().int().positive().max(500_000_000),
   /** The disk image people download by hand; updates use the archive. */
   installer: z.string().regex(installerFile).optional(),
+  /** The earlier release this target still uses, when the latest skipped it. */
+  version: releaseVersion.optional(),
 });
 export type ReleaseArtifact = z.infer<typeof artifact>;
 export const releaseManifest = z.object({

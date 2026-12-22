@@ -4,6 +4,13 @@
 /** The signed Mac app's identity; updates must keep it. */
 export const helperBundleIdentifier = "computer.hither.helper";
 
+/**
+ * The window and menu bar run from their own nested app. From the outer one,
+ * macOS would count Hither as already running and hand them every hither://
+ * link and icon click, which only HitherLauncher answers.
+ */
+export const macUiBundle = "Contents/Helpers/Hither.app";
+
 type PlistValue = string | boolean | PlistValue[] | PlistDict;
 interface PlistDict {
   [key: string]: PlistValue;

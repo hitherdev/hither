@@ -78,7 +78,14 @@ const incoming = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready"), protocol: z.literal(1) }),
   z.object({
     type: z.literal("intent"),
-    intent: z.enum(["stop", "resume", "action", "open-browser", "quit"]),
+    intent: z.enum([
+      "stop",
+      "resume",
+      "action",
+      "open-browser",
+      "return-browser",
+      "quit",
+    ]),
     target: z.string().max(8192).optional(),
   }),
   z.object({ type: z.literal("indicator"), visible: z.boolean() }),
@@ -230,26 +237,33 @@ export function startUi(
     render();
   }
   /** Reads remote rows once; a change during a read queues one more read. */
-  const remote = () => {
+  const remote = async (): Promise<void> => {
     if (status.state !== "connected") {
       render();
       return;
     }
     if (remoteRead) {
       remoteAgain = true;
+      await remoteRead;
       return;
     }
-    remoteRead = readRemote()
-      .catch((error: unknown) => {
-        console.error("ui_refresh_failed", error);
-      })
-      .finally(() => {
-        remoteRead = undefined;
-        if (remoteAgain) {
-          remoteAgain = false;
-          remote();
+    remoteRead = (async () => {
+      do {
+        remoteAgain = false;
+        try {
+          await readRemote();
+        } catch (error) {
+          console.error("ui_refresh_failed", error);
         }
-      });
+      } while (remoteAgain);
+      remoteRead = undefined;
+    })();
+    await remoteRead;
+  };
+  const refreshRemote = () => {
+    remote().catch((error: unknown) => {
+      console.error("ui_refresh_failed", error);
+    });
   };
   /** Reads local readiness on open; opening never installs or prompts. */
   async function readLocal(): Promise<void> {
@@ -373,7 +387,7 @@ export function startUi(
       readLocal().catch((error: unknown) => {
         console.error("ui_refresh_failed", error);
       });
-      remote();
+      refreshRemote();
     } else if (message.type === "tray") {
       trayShown = message.shown;
       indicatorChanged();
@@ -394,14 +408,12 @@ export function startUi(
       stopNow();
       return;
     }
-    intent(name, target)
+    if (name === "action" && target) {
+      void windowAction(target);
+      return;
+    }
+    intent(name)
       .catch(async (error: unknown) => {
-        if (
-          error instanceof Error &&
-          error.message === "local_approval_denied"
-        ) {
-          return;
-        }
         await notify(humanError(error, false));
       })
       .catch((error: unknown) => {
@@ -409,7 +421,41 @@ export function startUi(
       });
   }
 
-  async function intent(name: string, target?: string): Promise<void> {
+  /**
+   * Runs one pressed row. The window shows it as working until this answers,
+   * which is after the view reflects the result, and shows `notice` in place.
+   */
+  async function windowAction(target: string): Promise<void> {
+    let notice: string | null = null;
+    try {
+      if (target !== "refresh") {
+        notice =
+          (await clicked(config, dispatch, target, (permission) => {
+            if (platform() === "darwin") {
+              privacyWatcher.watch(permission);
+            }
+          })) ?? null;
+      }
+    } catch (error) {
+      if (
+        !(error instanceof Error && error.message === "local_approval_denied")
+      ) {
+        notice = humanError(error, false);
+      }
+    }
+    try {
+      if (target.startsWith("mcp:") || target.startsWith("browser:")) {
+        await readLocal();
+      } else {
+        await remote();
+      }
+    } catch (error) {
+      console.error("ui_refresh_failed", error);
+    }
+    send({ type: "done", target, notice });
+  }
+
+  async function intent(name: string): Promise<void> {
     if (name === "resume") {
       resumeDesktop();
       return;
@@ -423,24 +469,9 @@ export function startUi(
       await dispatch("browser.control", { action: "open" });
       return;
     }
-    if (name === "action" && target) {
-      if (target === "refresh") {
-        remote();
-        return;
-      }
-      try {
-        await clicked(config, dispatch, target, (permission) => {
-          if (platform() === "darwin") {
-            privacyWatcher.watch(permission);
-          }
-        });
-      } finally {
-        if (target.startsWith("mcp:") || target.startsWith("browser:")) {
-          await readLocal();
-        } else {
-          remote();
-        }
-      }
+    if (name === "return-browser") {
+      await dispatch("browser.control", { action: "return" });
+      await readLocal();
     }
   }
 
@@ -452,7 +483,7 @@ export function startUi(
   });
   const handle: UiHandle = {
     local: render,
-    remote,
+    remote: refreshRemote,
     extensions(pending) {
       // A notice carries only pending requests; update them now.
       extensions = pending;
@@ -460,7 +491,7 @@ export function startUi(
     },
     open() {
       if (Date.now() - remoteAt > 60_000) {
-        remote();
+        refreshRemote();
       }
       readLocal().catch((error: unknown) => {
         console.error("ui_refresh_failed", error);
@@ -755,6 +786,7 @@ function commandLabel(command: string): string {
   return displayLabel(command, 60);
 }
 
+/** A returned string tells the person how it went. */
 type Click = (id: string) => Promise<unknown>;
 
 /** Each tray or window action id maps to one local operation. */
@@ -832,7 +864,10 @@ function clickHandlers(
     [
       "remove:",
       async (id) =>
-        await dispatch("connections.revoke", { grantId: id.slice(7) }),
+        await dispatch("connections.revoke", {
+          grantId: id.slice(7),
+          confirmed: true,
+        }),
     ],
     [
       "access:",
@@ -864,14 +899,15 @@ async function clicked(
   dispatch: LocalDispatch,
   id: string,
   onWatchPrivacy: (permission: z.infer<typeof privacyPermissionSchema>) => void
-): Promise<void> {
+): Promise<string | undefined> {
   const handler = clickHandlers(config, dispatch, onWatchPrivacy).find(
     ([key]) => (key.endsWith(":") ? id.startsWith(key) : id === key)
   );
   if (!handler) {
     throw new Error("ui_action_unknown");
   }
-  await handler[1](id);
+  const outcome = await handler[1](id);
+  return typeof outcome === "string" ? outcome : undefined;
 }
 
 function openUrl(url: string): void {
@@ -908,19 +944,19 @@ function openUrl(url: string): void {
 async function updateClicked(
   dispatch: LocalDispatch,
   restart: boolean
-): Promise<void> {
+): Promise<string> {
   if (restart) {
     await dispatch("update.restart", {});
-    return;
+    return "Restarting…";
   }
   const result = await dispatch("update.check", {});
   const notices = {
-    current: "Hither is up to date",
-    ready: "Update ready, choose Restart to update",
-    busy: "Hither is busy. Wait until calls and Terminal sessions finish and Hither has been idle for five minutes, then check again.",
+    current: "Hither is up to date.",
+    ready: "An update is ready. Choose Restart to update.",
+    busy: "The update installs when your agents finish their work.",
     scheduled: "The next update check is scheduled. Try again later.",
   };
-  await notify(notices[result]);
+  return notices[result];
 }
 
 function permissionLabels(p: Connection["permissions"]) {

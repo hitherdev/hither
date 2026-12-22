@@ -12,9 +12,11 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { macUiBundle } from "../../src/helper/bundle-info.ts";
 import { macScript } from "../../src/helper/consent-dialog.ts";
 import { bundleTest, virtualEntry } from "../support/rolldown.mjs";
 
@@ -144,10 +146,14 @@ try {
     "moved app reads external credentials without system Node"
   );
   assert.match(
-    execFileSync(join(moved, "Contents/MacOS/hither-ui"), ["--version"], {
-      env,
-      encoding: "utf-8",
-    }),
+    execFileSync(
+      join(moved, macUiBundle, "Contents/MacOS/hither-ui"),
+      ["--version"],
+      {
+        env,
+        encoding: "utf-8",
+      }
+    ),
     /^hither-ui protocol \d+/,
     "bundle ships the native UI"
   );
@@ -221,6 +227,85 @@ try {
     throw new Error(`Hither ${version} never answered`);
   };
   const binaryApp = moved;
+  // With the window and menu bar running, macOS must still start Hither for a
+  // clicked link instead of handing it to them.
+  const linkReachesHelper = async () => {
+    const processes = () =>
+      execFileSync("/bin/ps", ["-axww", "-o", "command"], {
+        encoding: "utf-8",
+      });
+    const uiRunning = join(macUiBundle, "Contents/MacOS/hither-ui");
+    for (let i = 0; i < 100 && !processes().includes(uiRunning); i++) {
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    assert.ok(processes().includes(uiRunning), "the menu bar is running");
+    const linkState = join(directory, "link-state");
+    await mkdir(linkState);
+    const asked = Promise.withResolvers();
+    const service = createServer((request, response) => {
+      asked.resolve(request.url);
+      response.writeHead(404, { "Content-Type": "application/json" });
+      response.end('{"error":"invalid_or_expired_code"}');
+    });
+    service.listen(0, "127.0.0.1");
+    await once(service, "listening");
+    try {
+      execFileSync("/usr/bin/open", [
+        "--env",
+        `HITHER_STATE_DIR=${linkState}`,
+        "--env",
+        `HITHER_URL=http://127.0.0.1:${service.address().port}`,
+        "--env",
+        "HITHER_NO_TRAY=1",
+        "-a",
+        moved,
+        "hither://connect?code=C-0123456789AB",
+      ]);
+      assert.equal(
+        await Promise.race([
+          asked.promise,
+          new Promise((done) => setTimeout(done, 20_000, "nothing opened")),
+        ]),
+        "/api/pairings/inspect"
+      );
+    } finally {
+      service.closeAllConnections();
+      service.close();
+    }
+  };
+  // Opening the app's icon shows the running helper's window, in the Dock.
+  const iconOpensWindow = async () => {
+    const ui = `/${macUiBundle}/Contents/MacOS/hither-ui`;
+    const running = execFileSync("/bin/ps", ["-axww", "-o", "command"], {
+      encoding: "utf-8",
+    })
+      .split("\n")
+      .find((line) => line.includes(ui));
+    const installed = running.slice(0, running.indexOf(ui));
+    execFileSync("/usr/bin/open", [
+      "--env",
+      `HOME=${userHome}`,
+      "--env",
+      `HITHER_STATE_DIR=${upgradeState}`,
+      "--env",
+      "HITHER_URL=http://127.0.0.1:9",
+      "-a",
+      installed,
+    ]);
+    let kind;
+    for (let i = 0; i < 100; i++) {
+      kind = execFileSync(
+        "/usr/bin/lsappinfo",
+        ["info", "-only", "ApplicationType", "computer.hither.ui"],
+        { encoding: "utf-8" }
+      );
+      if (kind.includes("Foreground")) {
+        return;
+      }
+      await new Promise((done) => setTimeout(done, 200));
+    }
+    throw new Error(`The window never opened: ${kind}`);
+  };
   const label = `dev.hither.daemon-${createHash("sha256").update(upgradeState).digest("hex").slice(0, 12)}`;
   const thisVersion = info("CFBundleShortVersionString");
   try {
@@ -231,6 +316,8 @@ try {
     assert.notEqual(after.pid, before.pid);
     assert.throws(() => process.kill(before.pid, 0), "the old helper is gone");
     await assert.rejects(readFile(join(previousApp, "Contents/Info.plist")));
+    await linkReachesHelper();
+    await iconOpensWindow();
   } finally {
     try {
       execFileSync("/bin/launchctl", [
@@ -304,7 +391,7 @@ try {
     "real Foundation replacement can restore previous bundle"
   );
   console.log(
-    "PASS: relocated Mac app startup, external state, replacing the live published release, one Applications copy, bundled UI and tools, and real Foundation replacement/restore with quoted paths"
+    "PASS: relocated Mac app startup, external state, replacing the live published release, hither:// links and the app icon while the menu bar runs, one Applications copy, bundled UI and tools, and real Foundation replacement/restore with quoted paths"
   );
 } finally {
   if (helper?.exitCode === null) {

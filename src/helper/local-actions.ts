@@ -93,22 +93,24 @@ export function localControl(
           ? () => input.permissions
           : (current) => withRow(current, input.row, input.enabled)
       ),
-    "connections.revoke": async ({ grantId }) => {
-      const current = await config();
-      const connection = (
-        await handlers["connections.list"]({})
-      ).connections.find((c) => c.grantId === grantId);
-      if (!connection) {
-        throw new Error("connection_inactive");
-      }
-      const allowed = await withInteraction(
-        async () =>
-          (await ask(
-            `Remove ${consentLabel(connection.agentName)} from ${consentLabel(current.name)}? It will lose access to this machine.`
-          )) === true
-      );
-      if (!allowed) {
-        return { accepted: false };
+    "connections.revoke": async ({ grantId, confirmed }) => {
+      if (confirmed !== true) {
+        const current = await config();
+        const connection = (
+          await handlers["connections.list"]({})
+        ).connections.find((c) => c.grantId === grantId);
+        if (!connection) {
+          throw new Error("connection_inactive");
+        }
+        const allowed = await withInteraction(
+          async () =>
+            (await ask(
+              `Remove ${consentLabel(connection.agentName)} from ${consentLabel(current.name)}? It will lose access to this machine.`
+            )) === true
+        );
+        if (!allowed) {
+          return { accepted: false };
+        }
       }
       await call("/api/device/connections/revoke", { grantId });
       await forgetGrant(grantId);

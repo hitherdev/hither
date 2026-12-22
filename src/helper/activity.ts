@@ -3,11 +3,12 @@ import { listSessions } from "./terminal/sessions";
 let active = 0;
 let lastActivity = Date.now();
 let updating = false;
-export function updateIdle(now = Date.now()): boolean {
+/** Unasked restarts also wait out a quiet spell; a person's own needn't. */
+export function updateIdle(asked = false): boolean {
   return (
     !updating &&
     active === 0 &&
-    now - lastActivity >= 5 * 60_000 &&
+    (asked || Date.now() - lastActivity >= 5 * 60_000) &&
     !listSessions().some((session) => session.running)
   );
 }
@@ -22,8 +23,8 @@ export function beginWork(): (() => void) | null {
     lastActivity = Date.now();
   };
 }
-export function beginUpdate(): boolean {
-  if (!updateIdle()) {
+export function beginUpdate(asked = false): boolean {
+  if (!updateIdle(asked)) {
     return false;
   }
   updating = true;

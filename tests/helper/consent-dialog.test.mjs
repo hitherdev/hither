@@ -356,6 +356,13 @@ process.exit(Number(process.env.HITHER_FAKE_EXIT ?? 0));
           grantId: permissionConnection.grantId,
         });
         assert.equal(revocations().length, 1);
+        // The window already asked: no dialog, which here would refuse.
+        process.env.HITHER_FAKE_EXIT = "1";
+        await contactHelper("connections.revoke", {
+          grantId: permissionConnection.grantId,
+          confirmed: true,
+        });
+        assert.equal(revocations().length, 2);
       } finally {
         await close();
       }

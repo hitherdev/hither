@@ -3,6 +3,8 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { z } from "zod";
 
+import { macUiBundle } from "./bundle-info";
+
 // scripts/build-helper.mjs defines these constants in release executables only.
 declare const HITHER_COMPILED: boolean | undefined;
 declare const HITHER_RELEASE_KEY: string | undefined;
@@ -34,8 +36,8 @@ export function macBundleRoot(executable = process.execPath): string | null {
 
 /**
  * Every release has the same shape: the helper, the UI and `tools/` beside a
- * `release.json`. A Mac bundle keeps executables in `Contents/MacOS` and the
- * rest in `Contents/Resources`.
+ * `release.json`. A Mac bundle keeps the helper in `Contents/MacOS`, the UI in
+ * its own nested app and the rest in `Contents/Resources`.
  */
 function resourceDirectory(): string {
   const bundle = macBundleRoot();
@@ -116,7 +118,10 @@ export function uiExecutable(): string | null {
     ].find((path) => path !== undefined && path !== "" && existsSync(path));
     return built ?? null;
   }
-  const path = join(dirname(process.execPath), name);
+  const bundle = macBundleRoot();
+  const path = bundle
+    ? join(bundle, macUiBundle, "Contents/MacOS", name)
+    : join(dirname(process.execPath), name);
   return existsSync(path) ? path : null;
 }
 
