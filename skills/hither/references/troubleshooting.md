@@ -16,8 +16,9 @@ For people and agents when setup or a call goes wrong. Find the symptom, then do
 | `local_approval_required`, `exceeds_local_approval` or `local_approval_expired` | The helper has no record of approving this access on the machine, or the record is lower or has ended | Don't retry. Ask the person to approve the access on the machine, or to connect again. |
 | `connection_limit_or_identity_expired` | An anonymous agent hit its limit or expired | Finish or drop a connection, or sign in to an account. |
 | `account_agent_required` or `anonymous_oauth_required` | Only an account agent can ask to keep access, and only an anonymous agent can be saved to an account | See [keep access]({{origin}}/skill.md#keep-access). |
+| `email_requires_account` | Only an agent signed in to an account can email a setup link | Give the person `setupUrl` in your reply. |
 | `extension_unavailable` | The connection ended more than 12 hours ago or didn't end by expiring | Tell the person. Ask for a new connection if they want one. |
-| `extension_rate_limited` | Another extension was decided within the last 10 minutes | Wait 10 minutes before calling `devices` `extend` again. |
+| `extension_rate_limited` | Another extension was decided within the last 10 minutes | Wait 10 minutes before calling `devices` `extend` again. The owner can still allow it on the machine. |
 | `secret_path_blocked` | The path is a `.env` file, a credential or browser folder, or Hither's own state, which Hither never opens | Don't retry. Ask the person to copy what you need into another file. |
 | `sandbox.blocked: true` | The Terminal sandbox refused a write, a credential read or a local address | Tell the person what `stderr` says was refused. Only they can allow full access. |
 | `terminal_sandbox_unavailable` | Linux sandbox packages are missing, Ubuntu 24.04+ AppArmor blocks `bwrap`, `HTTP_PROXY`/`HTTPS_PROXY` is set in the helper environment, or the machine is Windows | On Linux, ask the person to run `hither doctor --fix` (or `--fix --dry-run` to inspect first). If a proxy env var is set, unset it for the helper. On Windows, Terminal requires full access. |

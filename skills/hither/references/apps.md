@@ -8,6 +8,8 @@ In chat apps and editors, pick your app under **Connect an AI** on [the home pag
 
 Hither uses Streamable HTTP with OAuth discovery; no token goes in the config. After sign-in, ask the agent to connect your machine and [approve it there](security.md). Add the server once; a CLI command and a plugin each create an entry.
 
+Agents installing it themselves: check for an existing `hither` entry first, and merge into a config file instead of replacing it. Run the `add` or `set` command yourself. Commands that sign in (`login`, `auth`, and `add` in Codex and Hermes) wait for the person in a browser, so give them that step instead of blocking on it.
+
 | App | Kind | Add it with | Sign in with |
 | --- | --- | --- | --- |
 | [Claude](#claude) | Chat | Prefilled connector link | The app |
@@ -156,7 +158,7 @@ On a remote host, paste the redirected URL back into Pi when sign-in asks. `--ex
 
 ## Cursor
 
-Open [Connect your AI]({{origin}}/connect-ai?app=Cursor) for the one-click **Install in Cursor** button, or merge into `.cursor/mcp.json`, then connect from Cursor's MCP settings to sign in. [Source](https://prod.cursor.com/docs/mcp).
+Open [Connect your AI]({{origin}}/connect-ai?app=Cursor) for the one-click **Install in Cursor** button, or merge into `~/.cursor/mcp.json` (`.cursor/mcp.json` covers one project only), then connect from Cursor's MCP settings to sign in. [Source](https://prod.cursor.com/docs/mcp).
 
 ```json
 { "mcpServers": { "hither": { "url": "{{origin}}/mcp" } } }
@@ -164,7 +166,7 @@ Open [Connect your AI]({{origin}}/connect-ai?app=Cursor) for the one-click **Ins
 
 ## VS Code and Copilot {#vscode-copilot}
 
-Open [Connect your AI]({{origin}}/connect-ai?app=VS%20Code) for the one-click **Install in VS Code** button, or merge into `.vscode/mcp.json`, start the server from VS Code's MCP controls, trust it and sign in. Turn on its tools in Copilot agent mode. [Source](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+Open [Connect your AI]({{origin}}/connect-ai?app=VS%20Code) for the one-click **Install in VS Code** button, or merge into `.vscode/mcp.json` for one project, start the server from VS Code's MCP controls, trust it and sign in. Turn on its tools in Copilot agent mode. [Source](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
 
 ```json
 { "servers": { "hither": { "type": "http", "url": "{{origin}}/mcp" } } }

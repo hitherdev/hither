@@ -25,4 +25,4 @@ npm run test:integration
 npx wrangler deploy --dry-run
 ```
 
-Run `npm run plugins:sync` and `npm run test:web` as well if you modify `web/` or the guides in `skills/hither/`.
+Run `npm run test:web` as well if you modify `web/` or the guides in `skills/hither/`. After changing `skills/hither/`, run `npm run plugins:sync` to update the copies in `plugins/`.

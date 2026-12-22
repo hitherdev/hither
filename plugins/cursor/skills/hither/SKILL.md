@@ -9,15 +9,18 @@ Hither runs your tools on another machine (laptop, desktop, CI runner or server)
 
 ## Privacy
 
-Hither can't see your conversation, but relays calls in transit. Analytics record tool name, outcome, duration and error code, never commands, paths, arguments or contents. Queued work and transfers expire automatically. Describe your task when you [report a bug](references/skill-feedback.md). [Privacy details](references/security.md#privacy).
+Hither can't see your conversation, but its service can read the calls and results it relays. Analytics record the tool, outcome, duration and error code, never commands, paths, arguments or contents. Queued work and transfers expire on their own. Describe your task when you [report a bug](references/skill-feedback.md). [Privacy details](references/security.md#privacy).
 
 ## Connect a machine
 
 1. If you have no Hither tools:
-   - With shell or MCP config access: add `https://hither.dev/mcp` yourself using [apps](references/apps.md), then ask the person to sign in (or choose **Continue without an account**) and reload if needed.
-   - Without self-install access: send the person to `https://hither.dev` to pick their app under **Connect an AI**, sign in (or choose **Continue without an account**), and come back. Don't send them this skill file or manual setup steps.
-2. Call `devices` with `{"action": "connect"}` and give the person `setupUrl` to open on the machine and approve in Hither (or in a terminal over SSH). Use `devices` `email` if they're on another device.
-3. Check `devices` `status` with `connectionId`, or wait for them (`status: "active"`, `online: true`). `ended` gives `endedReason`; the link expires in 10 minutes.
+   - If you can change your own app's MCP servers, as a coding agent can, add `https://hither.dev/mcp` using [apps](references/apps.md). Ask the person to sign in or choose **Continue without an account**.
+   - Otherwise, including in a chat app's sandbox, send them to `https://hither.dev` to pick their app under **Connect an AI**, not to this file or manual steps.
+
+   Stop there until the tools load.
+
+2. If `devices` `list` lacks the machine, call `connect`. Give the person `setupUrl` to open and approve on that machine; `email` can send it if they say yes.
+3. Then check `devices` `status` with `connectionId`, or wait for them. You're ready at `status: "active"` and `online: true`. `ended` gives an `endedReason`; the link expires in 10 minutes.
 4. With Terminal, run `uname -a` (`ver` on Windows) to confirm the machine.
 
 Each machine needs its own approval.
@@ -26,7 +29,7 @@ Each machine needs its own approval.
 
 `connect` takes `permissions` from `read`, `write`, `terminal`, `browser`, `desktop` and `mcp`. The default is the first four. Ask for `terminal`; the person chooses sandboxed or full access on the machine. They can turn off anything you ask for, and Desktop and MCP servers get their own question on the machine.
 
-Without an account, or with `temporary: true`, a connection is temporary: it expires within 24 hours (`durationSeconds` for less), Terminal is sandboxed, and Desktop and MCP servers are unavailable. An account agent's connection lasts until someone removes it.
+Without an account, or with `temporary: true`, a connection is temporary: it expires within 24 hours (`durationSeconds` for less), Terminal is sandboxed (off on Windows), and Desktop and MCP servers are unavailable. An account agent's connection lasts until someone removes it.
 
 ## Work on the machine
 

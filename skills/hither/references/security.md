@@ -24,7 +24,7 @@ Until access ends, the agent works as your user on that machine, within the perm
 | Desktop (beta) | See the screen and use any app. Its own cursor shows you what it's doing, and yours stays free. | Off unless you say yes on the machine. Lasting connections only. |
 | MCP servers | Use MCP servers you set up for Claude Code, Claude, Codex, Cursor or Windsurf | Off unless you say yes on the machine. Lasting connections only. |
 
-With full Terminal on, an agent can read and change files through commands even when Files is off. Sandboxed Terminal still respects your home folder's Files rules and default blocks. Choose Terminal with that in mind.
+With full Terminal on, an agent can read and change files through commands even when Files is off. Sandboxed Terminal follows your Files rules, with the exceptions [below](#the-terminal-sandbox). Choose Terminal with that in mind.
 
 The Terminal sandbox doesn't apply to Desktop or MCP servers. They act with your full user access, so turn them on only for agents you trust.
 
@@ -36,7 +36,7 @@ Anyone signed in to the account can then connect agents within that limit. Keep 
 
 ## The Terminal sandbox
 
-By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). Inside your home folder they read and change files only where Files allows, plus the temp folder, and can reach the internet. System paths outside your home folder stay readable so commands can run. Commands can't modify shell startup files or reach your local network.
+By default, commands run in an OS-level sandbox (Seatbelt on macOS, bubblewrap on Linux). Inside your home folder they read and change files only where Files allows, plus the temp folder, and can reach the internet. So that commands can run, system paths outside your home folder stay readable, and so do your home folder's dot-folders, except the blocked ones below. Commands can't modify shell startup files or reach your local network.
 
 Whatever you allow, file tools and sandboxed commands never open `.env` files, SSH keys, cloud and Git credentials, macOS/Linux browser data, Claude/Codex credential folders or Hither's own files. Templates named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` stay readable. On Linux, sandboxed commands may still read `.env` files deep in your home folder outside the folder they run in. On Windows, browser data is not default-blocked yet. Secrets stored elsewhere may still be readable. When the sandbox blocks something, the agent sees what was refused and should tell you.
 
@@ -56,7 +56,7 @@ That leaves us little to go on when something breaks. If you report a bug or sen
 | --- | --- |
 | One connection | **Disconnect** on its setup page (or **Cancel request** while pending) |
 | One agent on this machine | **Remove access…** for that agent in the Hither window |
-| An agent on your account | **Disconnect agent** in the [dashboard]({{origin}}/dashboard) |
+| An agent on every machine | **Disconnect agent** in the [dashboard]({{origin}}/dashboard?pane=agents). **Disconnect from this computer** there ends one machine's access. |
 | Agents your account connected without a visit | `hither sharing stop` on the machine |
 | Every agent on this machine | `hither revoke` on the machine |
 | One running command | **Stop command** under **Running commands** in the Hither window, or `hither sessions kill ID` |

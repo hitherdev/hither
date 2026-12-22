@@ -47,10 +47,10 @@ Building an agent or platform on Hither? Email hello@hither.dev.
 | Setup link | 10 minutes |
 | Temporary access | Up to 24 hours |
 | Agent without an account | 5 machines at a time |
-| Agent without an account (daily / idle) | 20 connections per UTC day; removed after 7 idle days |
+| Agent without an account, over time | 20 new connections per UTC day. Removed after 7 days with no live connection. |
 | Claim link | 10 minutes |
+| Asking again to keep access | 10 minutes after the owner's last answer |
 | Making a connection last | While it's active, or up to 12 hours after it expired |
-| Extension request cooldown | 10 minutes after an extension decision |
 | A call before it becomes a job | 5 seconds, 15 for reading a file |
 | Queued work | Up to 12 hours (30 minutes by default). Results stay an hour; a queued command's stay 24 hours. |
 | Pushing an upload, or a ready download | 1 hour |

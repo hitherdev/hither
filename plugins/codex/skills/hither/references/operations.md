@@ -33,7 +33,7 @@ For agents with an active connection. `tools/list` has every input. This page co
 
 Sessions are pipes, not a terminal, so start REPLs in interactive mode (`node -i`, `python3 -i`). A background job (`cmd &`) dies when its shell exits, so end the command with `wait`. A finished session stays readable for 5 minutes. For a long command you won't watch, use `jobs` `queue` instead; its result stays 24 hours. Each connection runs up to 8 sessions.
 
-When `exec` finishes after a sandbox refusal, it sets `sandbox.blocked: true` and appends what was blocked to `stderr` (slow commands polled via `write` report failures in `stderr` and exit status). Tell the person and drop that approach. `helper_upgrade_required` means the helper is out of date; it updates itself when idle, or the person runs setup again.
+When `exec` finishes after a sandbox refusal, it sets `sandbox.blocked: true` and appends what was blocked to `stderr` (commands that return a `sessionId` first show the failure only in `stderr` and their exit status). Tell the person and drop that approach. `helper_upgrade_required` means the helper is out of date; it updates itself when idle, or the person runs setup again.
 
 ## Transfer files
 
@@ -47,7 +47,7 @@ Download:
 Upload:
 
 1. `transfer` `upload` with the exact byte `size` and the destination file `path`. When the machine is online it checks the path and free space first; `pathChecked: false` means it was offline and checks when the file arrives.
-2. PUT each `partSize` slice to `uploadUrl`, adding a `partNumber` query parameter from 1. Send `Content-Length`. An empty file is one empty part.
+2. PUT each `partSize` slice to `uploadUrl` with `&partNumber=N` appended, counting from 1. Send `Content-Length`. An empty file is one empty part.
 3. POST `completeUrl`. The file is then written to `path` by itself, at once or when the machine is next online.
 
    Retry a part PUT or `completeUrl` up to 3 times after a network error or 5xx, for example with `curl --retry 3 --retry-all-errors`. Repeating a part replaces it.
@@ -104,7 +104,7 @@ Ask the person; don't retry until they say it's done.
 
 ## Queue work for later
 
-1. `jobs` `queue` with `tool` and `args` (any tool but `transfer`, which waits by itself), for example `{"action": "queue", "tool": "files_read", "args": {"action": "read", "path": "~/notes.txt"}}`. It waits 30 minutes by default. For longer, pass `waitUntil` as `"3 hours"`, `"3:30pm"` with a `timeZone`, or an ISO time, up to 12 hours.
+1. `jobs` `queue` with `tool` and `args` (any tool but `transfer`, which waits by itself), for example `{"action": "queue", "deviceId": "DEVICE_ID", "tool": "files_read", "args": {"action": "read", "path": "~/notes.txt"}}`. `deviceId` goes beside `tool`, never inside `args`; leave it out with one machine. It waits 30 minutes by default. For longer, pass `waitUntil` as `"3 hours"`, `"3:30pm"` with a `timeZone`, or an ISO time, up to 12 hours.
 2. Tell the person the work is waiting.
 3. [Wait for the job](#wait-for-a-job). `jobs` `cancel` stops it if it hasn't gone out.
 
