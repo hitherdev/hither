@@ -7,7 +7,7 @@ import type { BackendShortcut } from "./backend-shortcut";
 /** The browser MCP server the helper runs, pinned to the version shortcuts translate for. */
 export const browserPackage = {
   name: "chrome-devtools-mcp",
-  version: "1.10.1",
+  version: "1.17.0",
 } as const;
 
 // String lengths are left to the request size limit and the backend.

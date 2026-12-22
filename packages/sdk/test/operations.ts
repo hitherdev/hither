@@ -16,19 +16,16 @@ export async function operationContracts(client: Hither) {
     { path: "~/notes" }
   );
   if ("jobId" in read) {
-    const handle: string = read.jobId;
-    void handle;
+    const _handle: string = read.jobId;
   } else {
-    const text: string | undefined = read.content;
-    void text;
+    const _text: string | undefined = read.content;
   }
   const chunk = await client.invoke("device", "files.read", {
     path: "~/notes",
     offset: 0,
   });
   if (!("jobId" in chunk)) {
-    const done: boolean = chunk.status === "complete";
-    void done;
+    const _done: boolean = chunk.status === "complete";
   }
   // @ts-expect-error A file path is required for this operation.
   await client.invoke("device", "files.read", {});

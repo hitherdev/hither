@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHmac, randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
 import { watch } from "node:fs";
@@ -30,6 +30,7 @@ import { Hither } from "../../dist/sdk/index.js";
 import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
 import { recordLocalApprovals } from "../support/local-approvals.mjs";
+import { bulkObjectExists, localSql } from "../support/local-worker.mjs";
 import { officeZip } from "../support/office-fixtures.mjs";
 import { textPdf } from "../support/pdf.mjs";
 
@@ -106,32 +107,14 @@ try {
       accessExpiresAt: view.accessExpiresAt,
     };
   }
-  const localSql = (command) => {
+  const stateSql = (command) => {
     if (!local || !process.env.HITHER_TEST_STATE) {
       return null;
     }
-    const output = execFileSync(
-      process.execPath,
-      [
-        "node_modules/wrangler/bin/wrangler.js",
-        "--config",
-        "tests/support/wrangler.jsonc",
-        "d1",
-        "execute",
-        "DB",
-        "--local",
-        "--persist-to",
-        process.env.HITHER_TEST_STATE,
-        "--json",
-        "--command",
-        command,
-      ],
-      { encoding: "utf-8" }
-    );
-    return JSON.parse(output)[0].results;
+    return localSql(process.env.HITHER_TEST_STATE, command);
   };
   const retiredOperationTableCount = () =>
-    localSql(
+    stateSql(
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='operations'"
     )?.[0].n ?? null;
   const initialRetiredTables = retiredOperationTableCount();
@@ -278,26 +261,8 @@ try {
     !process.env.DISPLAY &&
     !process.env.WAYLAND_DISPLAY
   ) {
-    const fixtureSql = (command) =>
-      execFileSync(
-        process.execPath,
-        [
-          "node_modules/wrangler/bin/wrangler.js",
-          "--config",
-          "tests/support/wrangler.jsonc",
-          "d1",
-          "execute",
-          "DB",
-          "--local",
-          "--persist-to",
-          process.env.HITHER_TEST_STATE,
-          "--command",
-          command,
-        ],
-        { stdio: "pipe" }
-      );
     // Synthetic lasting approval exercises dispatch without granting real desktop access.
-    fixtureSql(
+    stateSql(
       `UPDATE connections SET access_expires_at=NULL, permissions=json_set(permissions,'$.desktop',json('true')), approved_permissions=json_set(permissions,'$.desktop',json('true')) WHERE id='${credential.connectionId}'`
     );
     await recordLocalApprovals(url, deviceToken, helperState);
@@ -308,7 +273,7 @@ try {
         "A permitted desktop call reaches the helper and reports the missing graphical session"
       );
     } finally {
-      fixtureSql(
+      stateSql(
         `UPDATE connections SET access_expires_at=${credential.accessExpiresAt}, permissions=json_set(permissions,'$.desktop',json('false')), approved_permissions=json_set(permissions,'$.desktop',json('false')) WHERE id='${credential.connectionId}'`
       );
       await recordLocalApprovals(url, deviceToken, helperState);
@@ -548,7 +513,7 @@ try {
   if (local && process.env.HITHER_TEST_STATE) {
     const folderId = crypto.randomUUID();
     const literal = (value) => `'${value.replaceAll("'", "''")}'`;
-    localSql(
+    stateSql(
       `INSERT INTO device_folders (id, device_id, name, path) VALUES (${literal(folderId)}, ${literal(device.deviceId)}, 'edit fixture', ${literal(editPath)}); INSERT INTO connection_folders (connection_id, folder_id, mode) VALUES (${literal(credential.connectionId)}, ${literal(folderId)}, 'block')`
     );
     try {
@@ -565,7 +530,7 @@ try {
       );
       assert.equal(await readFile(editPath, "utf-8"), "two\r\ntwo\r\ndone\r\n");
     } finally {
-      localSql(
+      stateSql(
         `DELETE FROM connection_folders WHERE folder_id = ${literal(folderId)}; DELETE FROM device_folders WHERE id = ${literal(folderId)}`
       );
     }
@@ -1786,7 +1751,7 @@ try {
     await verifyMcpWakeupEvents({
       url,
       post,
-      localSql,
+      stateSql,
       deviceId: device.deviceId,
       deviceToken,
       directory,
@@ -1935,24 +1900,7 @@ async function sessionsAcrossComputers(mcp, post, token, deviceId) {
 }
 
 async function prepareReconnect(deviceToken, deviceId) {
-  const sql = (command) =>
-    execFileSync(
-      process.execPath,
-      [
-        "node_modules/wrangler/bin/wrangler.js",
-        "--config",
-        "tests/support/wrangler.jsonc",
-        "d1",
-        "execute",
-        "DB",
-        "--local",
-        "--persist-to",
-        process.env.HITHER_TEST_STATE,
-        "--command",
-        command,
-      ],
-      { stdio: "pipe" }
-    );
+  const sql = (command) => localSql(process.env.HITHER_TEST_STATE, command);
   const { token } = await oauthAgent(url, "", "Reconnect");
   const api = new Hither({ url, token });
   async function invitation(permissions) {
@@ -2164,29 +2112,8 @@ function requestIdOf(jobId) {
   return jobId.slice(jobId.indexOf(".") + 1);
 }
 function storedJobResult(jobId) {
-  try {
-    execFileSync(
-      process.execPath,
-      [
-        "node_modules/wrangler/bin/wrangler.js",
-        "--config",
-        "tests/support/wrangler.jsonc",
-        "r2",
-        "object",
-        "get",
-        `hither-local-bulk/job-results/${jobId}`,
-        "--local",
-        "--persist-to",
-        process.env.HITHER_TEST_STATE,
-        "--pipe",
-      ],
-      // The object itself comes back on stdout.
-      { stdio: "pipe", maxBuffer: 64 * 1024 * 1024 }
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  const state = process.env.HITHER_TEST_STATE;
+  return Boolean(state) && bulkObjectExists(state, `job-results/${jobId}`);
 }
 async function fileCreated(directory, name) {
   return new Promise((resolve, reject) => {
@@ -2352,7 +2279,7 @@ async function finishRestart(restarted, remote, lostJob) {
 async function verifyMcpWakeupEvents({
   url,
   post,
-  localSql,
+  stateSql,
   deviceId,
   deviceToken,
   directory,
@@ -2424,13 +2351,13 @@ async function verifyMcpWakeupEvents({
   try {
     const eventAgent = await oauthAgent(url, "", "Webhook E2E");
     const ownerId = crypto.randomUUID();
-    const agentRow = localSql(
+    const agentRow = stateSql(
       "SELECT id FROM agents WHERE name = 'Webhook E2E' ORDER BY created_at DESC LIMIT 1"
     )[0];
-    localSql(
+    stateSql(
       `INSERT INTO auth_user(id,name,email,createdAt,updatedAt) VALUES('${ownerId}','Webhook Owner','${ownerId}@example.test',0,0)`
     );
-    localSql(
+    stateSql(
       `UPDATE agents SET kind='account', account_id='${ownerId}', expires_at=NULL WHERE id='${agentRow.id}'`
     );
     const pending = await post("/api/connect/request", eventAgent.token, {});

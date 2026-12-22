@@ -106,11 +106,11 @@ jobs:
       - run: npm run lint
       - run: npm run knip
       - run: npm run build
-      - run: npx wrangler deploy --dry-run
+      - run: npx cf deploy --prebuilt --dry-run
       - name: Build and dry-run the release
         run: |
           npm run build:hither
-          npx wrangler deploy --dry-run --config dist/server/wrangler.json
+          npx cf deploy --prebuilt --mode hither --dry-run
 
   unit:
     needs: plan
@@ -236,28 +236,24 @@ jobs:
             fi
           done
       - uses: ./.github/actions/setup
-      - run: npm run build:hither
-      - name: Inject production resource IDs
+      - name: Build with production resource IDs
         env:
           HITHER_D1_DATABASE_ID: ${{ secrets.HITHER_D1_DATABASE_ID }}
           HITHER_VPC_SERVICE_ID: ${{ secrets.HITHER_VPC_SERVICE_ID }}
-        run: |
-          jq --arg db "$HITHER_D1_DATABASE_ID" --arg vpc "$HITHER_VPC_SERVICE_ID" \
-            '.d1_databases[0].database_id = $db | .vpc_services[0].service_id = $vpc' \
-            dist/server/wrangler.json > dist/server/wrangler.json.tmp
-          mv dist/server/wrangler.json.tmp dist/server/wrangler.json
+        run: npm run build:hither
       - name: Validate branded deployment
-        run: npx wrangler deploy --dry-run --config dist/server/wrangler.json
+        run: npx cf deploy --prebuilt --mode hither --dry-run
       - name: Apply branded database migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler d1 migrations apply DB --remote --config dist/server/wrangler.json
+          HITHER_D1_DATABASE_ID: ${{ secrets.HITHER_D1_DATABASE_ID }}
+        run: npx cf d1 migrations apply "$HITHER_D1_DATABASE_ID" --dir migrations
       - name: Deploy branded Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler deploy --config dist/server/wrangler.json
+        run: npx cf deploy --prebuilt --mode hither
       - name: Verify public health
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 5 --max-time 20 \

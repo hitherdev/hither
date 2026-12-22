@@ -22,7 +22,7 @@ bun install
 npm run verify
 npm test
 npm run test:integration
-npx wrangler deploy --dry-run
+npx cf deploy --prebuilt --dry-run
 ```
 
 Run `npm run test:web` as well if you modify `web/` or the guides in `skills/hither/`.

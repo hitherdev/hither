@@ -362,22 +362,26 @@ function checkMcpNameHeader(
   rpc: z.infer<typeof rpcHeaderProbe>,
   legacy: boolean
 ): Response | null {
-  const { method } = rpc;
-  if (legacy || !method || !eventMethodsWithName.has(method)) {
+  const name = rpc.params?.name;
+  if (legacy || !name || !eventMethodsWithName.has(rpc.method ?? "")) {
     return null;
   }
   const headerName = request.headers.get("Mcp-Name");
-  // Absent Mcp-Name is allowed on events/* for @ai-sdk/mcp and ChatGPT compat;
-  // any provided Mcp-Name header must match params.name verbatim.
-  if (headerName === null || headerName === (rpc.params?.name ?? null)) {
+  // @ai-sdk/mcp and ChatGPT omit Mcp-Name on events/*, which the SDK rejects,
+  // so fill it in from the body. A header the client did send must match.
+  if (headerName === null) {
+    if (/^[!-~]+$/.test(name)) {
+      request.headers.set("Mcp-Name", name);
+    }
     return null;
   }
-  return mismatchErrorResponse(rpc.id ?? null);
+  return headerName === name ? null : mismatchErrorResponse(rpc.id ?? null);
 }
 
 /**
  * Inspects a modern MCP JSON-RPC POST body at the HTTP boundary to enforce
- * Mcp-Name header parity (-32020 with HTTP 400) and detect events/* methods
+ * Mcp-Name header parity (-32020 with HTTP 400), add a missing header to the
+ * buffered request, and detect events/* methods
  * that must skip D1 syncMcpAgent writes.
  */
 export function inspectEventRequest(

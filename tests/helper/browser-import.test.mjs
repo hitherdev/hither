@@ -972,8 +972,8 @@ test("browser import", async () => {
         "bundled browser server exposes its tools"
       );
       assert.ok(
-        Buffer.byteLength(JSON.stringify(list)) < 4096,
-        "bundled browser discovery stays under 4 KB"
+        Buffer.byteLength(JSON.stringify(list)) < 6144,
+        "bundled browser discovery stays under 6 KB"
       );
       const full = await bundled.call("tools/describe", {
         name: list.tools[0].name,

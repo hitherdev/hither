@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import {
 } from "../../dist/sdk/index.js";
 import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
+import { localSql } from "../support/local-worker.mjs";
 
 const url = process.env.HITHER_TEST_URL;
 if (!url || !["localhost", "127.0.0.1"].includes(new URL(url).hostname)) {
@@ -120,27 +121,11 @@ console.log("[]");
   assert.equal(credential.deviceId, current.deviceId);
   const result = await connectionState(fresh);
   assert.equal(result.status, "active");
-  const rows = JSON.parse(
-    execFileSync(
-      process.execPath,
-      [
-        "node_modules/wrangler/bin/wrangler.js",
-        "--config",
-        "tests/support/wrangler.jsonc",
-        "d1",
-        "execute",
-        "DB",
-        "--local",
-        "--persist-to",
-        process.env.HITHER_TEST_STATE,
-        "--command",
-        `SELECT c.status,d.removed_at FROM connections c JOIN devices d ON d.id=c.device_id WHERE c.id='${fresh.connectionId}'`,
-        "--json",
-      ],
-      { encoding: "utf-8" }
-    )
+  const rows = localSql(
+    process.env.HITHER_TEST_STATE,
+    `SELECT c.status,d.removed_at FROM connections c JOIN devices d ON d.id=c.device_id WHERE c.id='${fresh.connectionId}'`
   );
-  assert.deepEqual(rows[0].results, [{ status: "active", removed_at: null }]);
+  assert.deepEqual(rows, [{ status: "active", removed_at: null }]);
   // The helper may still be in reconnect backoff from the earlier 401s, so
   // wait for the broker to report it online rather than for log output.
   const deadline = Date.now() + 30_000;

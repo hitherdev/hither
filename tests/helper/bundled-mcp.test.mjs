@@ -159,6 +159,16 @@ test("bundled MCP lifecycle and sanitized stderr", async () => {
   }
 });
 
+test("Desktop access can't manage the desktop server's own sandboxes", async () => {
+  const { callDesktop } = await import("../../src/helper/plugins/desktop.ts");
+  for (const name of ["desktop_sandbox_install", "desktop_sandbox_exec"]) {
+    await assert.rejects(
+      callDesktop({ name, arguments: {} }),
+      /desktop_sandbox_not_allowed/
+    );
+  }
+});
+
 test("Desktop revocation during the grant check prevents starting a server", async () => {
   const { DesktopGrants } =
     await import("../../src/helper/plugins/desktop-grants.ts");

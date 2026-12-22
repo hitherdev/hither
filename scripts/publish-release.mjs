@@ -13,9 +13,14 @@ import {
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { downloadType, latestPath } from "../src/shared/release.ts";
+import {
+  downloadKey,
+  downloadType,
+  latestKey,
+  latestPath,
+} from "../src/shared/release.ts";
 
 const archivePattern =
   /^(?:hither-((?:linux|win32)-(?:arm64|x64))\.tar\.gz|Hither-mac-(arm64|x64)\.zip)$/;
@@ -113,12 +118,34 @@ export async function signedLatest(directory, privateKey, previous) {
   };
 }
 
-function wrangler(args, stdio = "inherit") {
+function r2(bucket, command, options = {}) {
   return execFileSync(
-    "npx",
-    ["wrangler", "r2", "object", ...args, "--remote"],
-    { stdio }
+    process.execPath,
+    [
+      fileURLToPath(new URL("../node_modules/cf/bin/cf", import.meta.url)),
+      "r2",
+      "objects",
+      ...command,
+      "--bucket-name",
+      bucket,
+    ],
+    { stdio: "inherit", ...options }
   );
+}
+
+function put(bucket, key, file, contentType) {
+  r2(bucket, ["put", key, "--file", file, "--content-type", contentType]);
+}
+
+/** Whether the bucket holds this exact key. Throws when it cannot tell. */
+function published(bucket, key) {
+  const objects = JSON.parse(
+    r2(bucket, ["list", "--prefix", key], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "inherit"],
+    })
+  );
+  return objects.some((object) => object.key === key);
 }
 
 async function publish(bucket, directory) {
@@ -147,43 +174,17 @@ async function publish(bucket, directory) {
     installer ? [file, installer] : [file]
   );
   for (const file of files) {
-    const key = `${bucket}/helper/${version}/${file}`;
-    // Refuse to replace an immutable release. Wrangler get fails on missing
-    // objects and on transport errors; only an explicit 404 means absent.
-    try {
-      wrangler(
-        ["get", key, "--file", join(directory, `existing-${file}`)],
-        "pipe"
-      );
+    const key = downloadKey(version, file);
+    // Refuse to replace an immutable release.
+    if (published(bucket, key)) {
       throw new Error(`release_already_exists: ${key}`);
-    } catch (error) {
-      const stderr = String(error.stderr ?? "");
-      if (!stderr.includes("404") && !stderr.includes("does not exist")) {
-        throw error;
-      }
     }
-    wrangler([
-      "put",
-      key,
-      "--file",
-      join(directory, file),
-      "--content-type",
-      downloadType(file),
-    ]);
+    put(bucket, key, join(directory, file), downloadType(file));
   }
   const manifest = join(directory, "latest.json");
   await writeFile(manifest, latest);
   // Publication is last, after every immutable archive exists.
-  wrangler([
-    "put",
-    `${bucket}/helper/latest.json`,
-    "--file",
-    manifest,
-    "--content-type",
-    "application/json",
-    "--cache-control",
-    "no-store",
-  ]);
+  put(bucket, latestKey, manifest, "application/json");
 }
 
 if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? "")).href) {

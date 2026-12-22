@@ -10,6 +10,7 @@
     "./**/*.tsx",
     "../src/**/*.ts",
     "../worker-configuration.d.ts",
+    "../cloudflare.config.ts",
     "../vite.config.ts"
   ]
 }

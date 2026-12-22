@@ -36,7 +36,7 @@ import {
 function chromeDevtoolsCommand(args: string[]) {
   const script = join(
     toolDirectory("chrome-devtools-mcp"),
-    "build/src/bin/chrome-devtools-mcp.js"
+    "out/Default/gen/src/bin/chrome-devtools-mcp.js"
   );
   if (!existsSync(script)) {
     throw new Error(

@@ -7,7 +7,7 @@ In user copy, say **machine** and **helper**. Keep systems simple and obvious: b
 ## Safety
 
 - Never kill processes by name or pattern (`pkill -f`, `pgrep | kill`); kill only PIDs you spawned.
-- Isolate all tests via `HITHER_STATE_DIR` and local Wrangler fixtures; never touch `~/.hither`, real Mac TCC grants, production D1/R2, or live tokens.
+- Isolate all tests via `HITHER_STATE_DIR` and local Miniflare fixtures; never touch `~/.hither`, real Mac TCC grants, production D1/R2, or live tokens.
 - Multiple agents may work in sibling worktrees. Treat your current checkout as truth, and keep `.dev.vars`, scratch files, plans, and PR-only media out of Git.
 
 ## Domain invariants
@@ -27,7 +27,7 @@ Run before pushing:
 npm run verify
 npm test
 npm run test:integration
-npx wrangler deploy --dry-run
+npx cf deploy --prebuilt --dry-run
 ```
 
 Add `npm run test:web` for `web/` or guide changes.

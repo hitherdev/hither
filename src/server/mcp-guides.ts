@@ -102,7 +102,7 @@ export async function guideText(
   );
 }
 
-function skillsExtension(assets: Fetcher, origin: string) {
+export function skillsExtension(assets: Fetcher, origin: string) {
   const load = async () => await packagedSkill(assets, origin);
   return new SkillsExtension({
     cacheHint: { ttlMs: 300_000, cacheScope: "public" },
@@ -140,5 +140,4 @@ export function registerGuides(server: McpServer, env: Env, origin: string) {
       })
     );
   }
-  skillsExtension(env.ASSETS, origin).attach(server);
 }

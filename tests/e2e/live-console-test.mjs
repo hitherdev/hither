@@ -22,6 +22,7 @@ import { Hither } from "../../dist/sdk/index.js";
 import { helperExecutable } from "../support/helper.mjs";
 import { oauthAgent, waitForOutput } from "../support/live-agent.mjs";
 import { recordLocalApprovals } from "../support/local-approvals.mjs";
+import { localSql } from "../support/local-worker.mjs";
 
 const url = process.env.HITHER_TEST_URL;
 if (!url || !["localhost", "127.0.0.1"].includes(new URL(url).hostname)) {
@@ -342,28 +343,12 @@ try {
       !temporary,
       "Only lasting Terminal requests ask about full access"
     );
-    const rows = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [
-          "node_modules/wrangler/bin/wrangler.js",
-          "--config",
-          "tests/support/wrangler.jsonc",
-          "d1",
-          "execute",
-          "DB",
-          "--local",
-          "--persist-to",
-          process.env.HITHER_TEST_STATE,
-          "--command",
-          `SELECT json_extract(permissions, '$.terminal') AS terminal FROM connections WHERE id='${pending.connectionId}'`,
-          "--json",
-        ],
-        { encoding: "utf-8" }
-      )
+    const [connection] = localSql(
+      process.env.HITHER_TEST_STATE,
+      `SELECT json_extract(permissions, '$.terminal') AS terminal FROM connections WHERE id='${pending.connectionId}'`
     );
     assert.equal(
-      rows[0].results[0].terminal,
+      connection.terminal,
       answer === "yes" && !temporary ? "full" : "sandboxed"
     );
     assert.equal(
